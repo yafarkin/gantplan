@@ -6,7 +6,10 @@ public sealed record TaskFactDto
 
     public DateOnly? StartDate => Records.FirstOrDefault(x => x.Type == TaskFactRecordType.Started)?.RecordedAt;
 
-    public DateOnly? FinishDate => Records.LastOrDefault(x => x.Type is TaskFactRecordType.Completed or TaskFactRecordType.Canceled)?.RecordedAt;
+    internal TaskFactRecordDto? Closure => Records.LastOrDefault(x =>
+        x.Type is TaskFactRecordType.Completed or TaskFactRecordType.Canceled);
+
+    public DateOnly? FinishDate => Closure?.RecordedAt;
 
     public bool IsFinished => FinishDate.HasValue;
 

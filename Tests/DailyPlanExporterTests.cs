@@ -1,135 +1,109 @@
-using System.Globalization;
 using GantPlan.Dtos;
+using GantPlan.Dtos.Enums;
 using GantPlan.Visualize;
 
 namespace Tests;
 
-// Сценарий: 1 человек, окно в 100 календарных дней (01.10.2026 – 08.01.2027),
-// все дни рабочие (GlobalCalendar.WorkingDays). Квота «влёт» по умолчанию 20%.
 public sealed class DailyPlanExporterTests
 {
-    private const string Person = "Человек";
+    private static readonly DateOnly Start = new(2026, 10, 1); // четверг
 
-    private static readonly DateOnly Start = new(2026, 10, 1);
-    private static readonly DateOnly End = new(2027, 1, 8);
+    private static TaskDto Assignment(string id, WorkType type, int first, int last, string employee = "Анна") =>
+        new()
+        {
+            Id = id,
+            Name = id,
+            Tags = new Dictionary<string, string> { [TaskTagKeys.WorkType] = type.ToString() },
+            Plan = new TaskPlanDto
+            {
+                ResourceName = employee,
+                PlannedStart = Start.AddDays(first),
+                PlannedFinish = Start.AddDays(last)
+            }
+        };
 
-    private static TaskDto Task(string id, string name, string workType, DateOnly from, DateOnly to) => new()
+    private static ProjectDto Project(params TaskDto[] tasks) => new()
     {
-        Id = id,
-        Name = name,
-        Tags = new Dictionary<string, string> { [TaskTagKeys.WorkType] = workType },
-        Plan = new TaskPlanDto { ResourceName = Person, PlannedStart = from, PlannedFinish = to }
+        ProjectStart = Start,
+        Resources = [new ResourceDto { Name = "Анна", Role = "DEV" }],
+        RootTask = new TaskDto { Id = "root", Children = tasks }
     };
 
-    private static ProjectDto BuildProject(int bizDays, int techDays)
+    [Test]
+    public void TextContainsOnlyPeopleAndTheirDays()
     {
-        var tasks = new List<TaskDto>();
-        var cursor = Start;
-        if (bizDays > 0)
+        var task = Assignment("one", WorkType.Team, 0, 0);
+        task.Tags!["Stream"] = "Platform";
+        var daily = DailyPlanExporter.Build(Project(task, Assignment("two", WorkType.Other, 1, 1)));
+        Assert.That(daily.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries), Is.EqualTo(new[]
         {
-            tasks.Add(Task("biz", "Бизнес", "Business", cursor, cursor.AddDays(bizDays - 1)));
-            cursor = cursor.AddDays(bizDays);
-        }
-        if (techDays > 0)
-        {
-            tasks.Add(Task("tech", "Техника", "Team", cursor, cursor.AddDays(techDays - 1)));
-        }
+            "=== Анна ===",
+            "Анна: 01.10.2026, чт.; [one], 1/1",
+            "Анна: 02.10.2026, пт.; [two], 1/1"
+        }));
+    }
 
-        return new ProjectDto
+    [Test]
+    public void ExplicitDatesKeepDayNumbersWithinTheFullTask()
+    {
+        var project = Project(Assignment("one", WorkType.None, 0, 5));
+        var daily = DailyPlanExporter.Build(project, Start.AddDays(1), Start.AddDays(4));
+        Assert.That(daily, Does.Not.Contain("01.10.2026").And.Not.Contain("06.10.2026"));
+        Assert.That(daily, Does.Contain("02.10.2026, пт.; [one], 2/4").And.Contain("05.10.2026, пн.; [one], 3/4"));
+    }
+
+    [Test]
+    public void AllResourcesHaveTheSameDateRangeIncludingUnavailableAndFreeDays()
+    {
+        var project = Project(Assignment("one", WorkType.Team, 0, 1)) with
         {
-            ProjectStart = Start,
-            GlobalCalendar = new CalendarDto
-            {
-                WorkingDays = new[] { new CalendarPeriod { From = Start, To = End } }
-            },
-            Resources = new[] { new ResourceDto { Name = Person, Role = "DEV", Percent = 100 } },
-            RootTask = new TaskDto { Id = "root", Name = "root", Children = tasks }
+            Resources =
+            [
+                new ResourceDto { Name = "Анна", Role = "DEV" },
+                new ResourceDto { Name = "Иван", Role = "QA", AvailTo = Start }
+            ]
         };
+        var daily = DailyPlanExporter.Build(project);
+        Assert.That(daily, Does.Contain("=== Иван ===").And.Contain("Иван: 01.10.2026, чт.; нет задач")
+            .And.Contain("Иван: 02.10.2026, пт.; недоступен"));
     }
 
-    // ru-RU, чтобы разделитель десятичной дроби в процентах был детерминированным.
-    private static string Build(ProjectDto project, double unplannedWorkReserveShare = 0.20)
+    [Test]
+    public void RoleFilterLimitsPeopleAndPlanEnd()
     {
-        var prev = CultureInfo.CurrentCulture;
-        CultureInfo.CurrentCulture = new CultureInfo("ru-RU");
-        try
+        var project = Project(Assignment("one", WorkType.Other, 0, 0), Assignment("two", WorkType.None, 1, 1, "Иван"))
+            with { Resources = [new ResourceDto { Name = "Анна", Role = "DEV" }, new ResourceDto { Name = "Иван", Role = "QA" }] };
+        var daily = DailyPlanExporter.Build(project, roles: ["DEV"]);
+        Assert.That(daily, Does.Contain("=== Анна ===").And.Not.Contain("Иван").And.Not.Contain("02.10.2026"));
+    }
+
+    [Test]
+    public void DailySectionsKeepTheWholePlanAndUsePersonalCalendar()
+    {
+        var task = Assignment("Работа", WorkType.None, 1, 4) with
         {
-            return DailyPlanExporter.Build(project, Start, End, unplannedWorkReserveShare);
-        }
-        finally
+            JiraKey = "X-1", Limit = new TaskLimitDto { TShirt = TShirtType.S }
+        };
+        var saturday = Start.AddDays(2);
+        var project = Project(task, Assignment("Финиш", WorkType.None, 6, 6)) with
         {
-            CultureInfo.CurrentCulture = prev;
-        }
-    }
-
-    [Test]
-    public void Business15_NonBusiness10_With20Quota_Gives15_10_20_55()
-    {
-        var report = Build(BuildProject(bizDays: 15, techDays: 10));
-
-        Assert.That(report, Does.Contain($"{Person}, итог за период: рабочих дней 100 = 20 резерв + 80 ёмкость."));
-        Assert.That(report, Does.Contain("бизнес 15"));
-        Assert.That(report, Does.Contain("не-бизнес 10"));
-        Assert.That(report, Does.Contain("свободно сверх резерва 55"));
-        Assert.That(report, Does.Contain("Резерв: цель 20 дней, обеспечено 20."));
-    }
-
-    [Test]
-    public void Percentages_AreRelativeToCapacity_AfterVletDeduction()
-    {
-        var report = Build(BuildProject(bizDays: 15, techDays: 10));
-
-        // Ёмкость = 100 − 20 (влёты) = 80: 15/80=19%, 10/80=13%, 55/80=69%.
-        Assert.That(report, Does.Contain("бизнес 15 (19% ёмкости);  не-бизнес 10 (13%);  свободно сверх резерва 55 (69%)"));
-        Assert.That(report, Does.Contain("Итого: бизнес 15 из 80 дней ёмкости (19%), это 15% от всех 100 рабочих дней."));
-    }
-
-    [Test]
-    public void Overload_WhenPlanExceedsCapacityAfterVlet()
-    {
-        // Бизнес 70 + техника 30 = 100 > ёмкость 80 → перегруз +20, свободного нет.
-        var report = Build(BuildProject(bizDays: 70, techDays: 30));
-
-        Assert.That(report, Does.Contain("резерв обеспечен: 0 из 20;  НЕ ХВАТАЕТ 20 дн."));
-        Assert.That(report, Does.Contain("Задачами занято 100 дней при ёмкости 80, перебор 20 дней."));
-        Assert.That(report, Does.Contain("свободно сверх резерва 0"));
-    }
-
-    [Test]
-    public void ZeroQuota_MeansNoVletDeduction()
-    {
-        var report = Build(BuildProject(bizDays: 15, techDays: 10), unplannedWorkReserveShare: 0.0);
-
-        // Без влётов ёмкость = 100: бизнес 15/100, техника 10/100, свободно 75/100.
-        Assert.That(report, Does.Contain("рабочих дней 100 = 0 резерв + 100 ёмкость."));
-        Assert.That(report, Does.Contain("бизнес 15 (15% ёмкости)"));
-        Assert.That(report, Does.Contain("свободно сверх резерва 75 (75%)"));
-    }
-
-    [Test]
-    public void QuarterWindow_IsDerivedFromProjectStart_WhenNotPassed()
-    {
-        // ProjectStart 01.10.2026 → квартал 01.10–31.12 (календарный), окно покрывает все дни.
-        var prev = CultureInfo.CurrentCulture;
-        CultureInfo.CurrentCulture = new CultureInfo("ru-RU");
-        try
-        {
-            var project = BuildProject(bizDays: 15, techDays: 10);
-            var report = DailyPlanExporter.Build(project);
-            Assert.That(report, Does.Contain("Сводка за период 01.10.2026 – 31.12.2026"));
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = prev;
-        }
-    }
-
-    [Test]
-    public void ExplicitStartWithoutEnd_StopsAtEndOfCalendarQuarter()
-    {
-        var project = BuildProject(bizDays: 15, techDays: 10);
-        var report = DailyPlanExporter.Build(project, quarterStart: new DateOnly(2026, 11, 12));
-
-        Assert.That(report, Does.Contain("Сводка за период 12.11.2026 – 31.12.2026"));
+            Resources = [new ResourceDto
+            {
+                Name = "Анна", Role = "DEV", AvailFrom = Start.AddDays(1),
+                Calendar = new CalendarDto { WorkingDays = [new CalendarPeriod { From = saturday, To = saturday }] }
+            }]
+        };
+        var daily = DailyPlanExporter.Build(project);
+        Assert.That(daily.Split('\n', StringSplitOptions.TrimEntries).Where(line => line.StartsWith("Анна:")),
+            Is.EqualTo(new[]
+            {
+                "Анна: 01.10.2026, чт.; недоступен",
+                "Анна: 02.10.2026, пт.; X-1 [Работа] (S), 1/3",
+                "Анна: 03.10.2026, сб.; X-1 [Работа] (S), 2/3",
+                "Анна: 04.10.2026, вс.; не рабочий день",
+                "Анна: 05.10.2026, пн.; X-1 [Работа] (S), 3/3",
+                "Анна: 06.10.2026, вт.; нет задач",
+                "Анна: 07.10.2026, ср.; [Финиш], 1/1"
+            }));
     }
 }

@@ -14,7 +14,7 @@ namespace GantPlan.Logic;
 //
 // Части решения разнесены по классам: общее состояние и расчёты - в
 // PlanningContext, план и факт (авто-прогресс, закрытие, граница истории)
-// - в FactProgress, жадный план для горизонта и подсказки - в
+// - в FactProgress, жадный план для подсказки - в
 // GreedyPlanner. Здесь - сама модель, её решение и разбор результата.
 public sealed class Solver
 {
@@ -23,12 +23,19 @@ public sealed class Solver
     // поэтому солвер стремится начинать такие задачи как можно раньше.
     // Приоритет - сильное пожелание, а не жёсткий порядок: жёсткий порядок
     // задаётся через PredecessorIds.
+    private const long PriorityMultiplier = 333;
+    private const long Priority4 = PriorityMultiplier;
+    private const long Priority3 = Priority4 * PriorityMultiplier;
+    private const long Priority2 = Priority3 * PriorityMultiplier;
+    private const long Priority1 = Priority2 * PriorityMultiplier;
+
     private readonly Dictionary<int, long> _weights = new()
     {
-        {1, 100000000}, // Priority 1
-        {2, 100000}, // Priority 2
-        {3, 100}, // Priority 3
-        {0, 1} // Without priority
+        { 1, Priority1 },
+        { 2, Priority2 },
+        { 3, Priority3 },
+        { 4, Priority4 },
+        { 0, 1 }
     };
 
     private PlanningContext _context = null!;
@@ -45,12 +52,7 @@ public sealed class Solver
     private readonly Dictionary<string, List<IntervalVar>> _personIntervals = new();
     private readonly List<LinearExpr> _priorityObjectives = new();
 
-    // Предупреждения о входных данных (копятся при подготовке) и о
-    // DueDate (пересчитываются при каждой перестройке модели, см.
-    // CreateDependencyBetweenTasks) - отдельно, чтобы перестройка при
-    // нехватке горизонта не теряла первые и не дублировала вторые.
     private readonly List<string> _warnings = new();
-    private readonly List<string> _dueDateWarnings = new();
     private readonly List<TaskDto> _awaitingClosure = new();
 
     // См. GreedyPlanner.
@@ -80,7 +82,7 @@ public sealed class Solver
 
     // Предупреждения о том, что в план заложить не удалось (например,
     // недостижимый DueDate) - решение при этом найдено.
-    public IReadOnlyList<string> Warnings => [.._warnings, .._dueDateWarnings];
+    public IReadOnlyList<string> Warnings => [.._warnings];
 
     // Задачи, которые по плану уже должны были закончиться, но их закрытие
     // не подтверждено (см. TaskPlanDto.AwaitingClosure).
@@ -108,15 +110,38 @@ public sealed class Solver
             throw new ArgumentOutOfRangeException(nameof(RelativeImprovementThreshold));
         }
 
+        Status = CpSolverStatus.Unknown;
         TieBreakStatus = null;
+        ObjectiveValue = 0;
+        WallTimeSeconds = 0;
+        Horizon = 0;
         StoppedForStagnation = false;
         _warnings.Clear();
-        _dueDateWarnings.Clear();
         _awaitingClosure.Clear();
 
         ProgressOutput?.WriteLine("Подготовка модели планирования…");
-        FactProgress.RemoveAutoFacts(project.RootTask);
+        var previous = new List<(TaskDto Task, TaskFactDto Fact)>();
+        var solved = false;
+        try
+        {
+            FactProgress.RemoveAutoFacts(project.RootTask, previous);
+            solved = SolveCore(project, maxSeconds);
+            return solved;
+        }
+        finally
+        {
+            if (!solved)
+            {
+                foreach (var (task, fact) in previous)
+                {
+                    task.Fact = fact;
+                }
+            }
+        }
+    }
 
+    private bool SolveCore(ProjectDto project, int? maxSeconds)
+    {
         // Разворачивает дерево задач проекта в плоский список задач,
         // которые нужно планировать (с учётом приоритетов/весов).
         var alignment = new TaskAlignment();
@@ -127,26 +152,11 @@ public sealed class Solver
         _facts.CalcHistoryEnd(_warnings);
         _facts.PrepareFixedTasks();
 
-        // Горизонт - по жадному плану с запасом (см. CalcHorizon). Если
-        // какая-то задача всё же в него не влезла - удваиваем и строим
-        // модель заново.
-        _greedyPlan = GreedyPlanner.Build(_context);
         Horizon = CalcHorizon();
-        while (true)
-        {
-            try
-            {
-                _model = new CpModel();
-                // Строит все переменные и ограничения модели (см. PrepareSolverConstraints).
-                PrepareSolverConstraints();
-                AddGreedyHints();
-                break;
-            }
-            catch (HorizonExceededException) when (Horizon < PlanningContext.MaxHorizon)
-            {
-                Horizon = Math.Min(PlanningContext.MaxHorizon, Horizon * 2);
-            }
-        }
+        _greedyPlan = GreedyPlanner.Build(_context);
+        _model = new CpModel();
+        PrepareSolverConstraints();
+        AddGreedyHints();
 
         // Цель солвера - минимизировать общий срок проекта (makespan, то есть
         // максимальный end среди всех планируемых задач) плюс сумму
@@ -250,13 +260,18 @@ public sealed class Solver
     // Возвращает солвер, из которого брать итоговое решение.
     private CpSolver SolveTieBreak(CpSolver firstStage, LinearExpr objective, int? maxSeconds)
     {
-        _model.Add(objective <= (long)Math.Round(firstStage.ObjectiveValue));
+        // Сохраняем целочисленный оптимум без потерь при преобразовании в double.
+        _model.Add(objective == firstStage.Value(objective));
 
         // Подсказка - решение первого этапа: оно заведомо допустимо.
         _model.ClearHints();
-        foreach (var start in _starts.Values)
+        foreach (var (key, start) in _starts)
         {
-            _model.AddHint(start, firstStage.Value(start));
+            // CP-SAT переиспользует одну константу для одинаковых стартов.
+            if (!_context.FixedTasks.ContainsKey(key))
+            {
+                _model.AddHint(start, firstStage.Value(start));
+            }
         }
 
         foreach (var use in _personUses.Values)
@@ -300,21 +315,58 @@ public sealed class Solver
         return status is CpSolverStatus.Optimal or CpSolverStatus.Feasible ? solver : firstStage;
     }
 
-    // Горизонт = срок жадного плана с запасом: оптимальный план обычно
-    // короче жадного, но может и чуть выйти за него (например, задачу без
-    // приоритета выгодно отодвинуть подальше, чтобы приоритетная начала
-    // раньше). Слишком щедрый горизонт не бесплатен - модель растёт
-    // пропорционально ему, и солвер ищет план заметно дольше.
+    // Жадный план может нарушать DueDate или отдать задачу быстрому
+    // исполнителю, которого выгоднее освободить для приоритетной задачи.
+    // Его срок не ограничивает ни допустимые планы, ни оптимум.
+    //
+    // Для любых допустимых назначений и порядка работ сдвинем задачи влево
+    // до первого возможного старта. Это не ухудшает цель и не нарушает
+    // DueDate/AvailTo. После последней границы старта и конца фиксированных
+    // работ в каждый общий рабочий день продвигается хотя бы одна задача:
+    // первая из оставшихся по зависимостям и очередям исполнителей.
+    // Значит, хватит суммы самых длинных оценок в таких днях.
     private int CalcHorizon()
     {
-        if (_greedyPlan is null)
+        var day = (_context.FactOffset ?? -1) + 1;
+        var calendars = new HashSet<CalendarLogic>();
+        long remaining = 0;
+        foreach (var (key, task) in _context.Alignment.FlattenTasksToSolve)
         {
-            return PlanningContext.MaxHorizon;
+            if (_context.FixedTasks.TryGetValue(key, out var fixedTask))
+            {
+                var end = _context.CalcTaskEnd(fixedTask.Resource, fixedTask.Start, fixedTask.Duration);
+                day = Math.Max(day, end ?? PlanningContext.MaxHorizon);
+                continue;
+            }
+
+            day = Math.Max(day, _context.CalcMinStart(task));
+            var longest = 0;
+            foreach (var resource in _context.FindResourcesForTask(task))
+            {
+                calendars.Add(_context.Calendars[resource.Name]);
+                day = Math.Max(day, _context.HistoryEnd.GetValueOrDefault(resource.Name));
+                if (resource.AvailFrom is { } from)
+                {
+                    day = Math.Max(day, _context.Offset(from));
+                }
+
+                longest = Math.Max(longest, _context.CalcTaskLimitDuration(task, resource));
+            }
+
+            remaining += longest;
         }
 
-        var makespan = _greedyPlan.Values.Select(p => p.End).DefaultIfEmpty(0).Max();
+        while (remaining > 0 && day < PlanningContext.MaxHorizon)
+        {
+            if (calendars.All(c => c.IsWorkingDay(day)))
+            {
+                remaining--;
+            }
 
-        return Math.Clamp(makespan + Math.Max(14, makespan / 4), 1, PlanningContext.MaxHorizon);
+            day++;
+        }
+
+        return Math.Clamp(day, 1, PlanningContext.MaxHorizon);
     }
 
     // Подсказка солверу - жадный план (см. GreedyPlanner), причём полная:
@@ -402,6 +454,7 @@ public sealed class Solver
 
             task.Plan = new TaskPlanDto
             {
+                IsAuto = true,
                 ResourceName = resource.Name,
                 PlannedStart = _context.ToDate(start),
                 // end - день, следующий за последним днём задачи.
@@ -437,13 +490,17 @@ public sealed class Solver
             PostFillContainerTasks(child);
         }
 
-        var startDate = task.Children.Where(c => c.Plan is not null).Min(c => c.Plan!.PlannedStart);
-        var finishDate = task.Children.Where(c => c.Plan is not null).Max(c => c.Plan!.PlannedFinish);
+        var plans = task.Children
+            .Where(c => !c.Disabled && c.Fact?.IsPaused != true)
+            .Select(c => c.Plan)
+            .OfType<TaskPlanDto>()
+            .ToList();
 
         task.Plan = new TaskPlanDto
         {
-            PlannedStart = startDate,
-            PlannedFinish = finishDate
+            IsAuto = true,
+            PlannedStart = plans.Min(p => p.PlannedStart),
+            PlannedFinish = plans.Max(p => p.PlannedFinish)
         };
     }
 
@@ -628,8 +685,6 @@ public sealed class Solver
     // также должна укладываться в DueDate/StartAfter, если они заданы.
     private void CreateDependencyBetweenTasks()
     {
-        _dueDateWarnings.Clear();
-
         foreach (var (taskKey, task) in _context.Alignment.FlattenTasksToSolve)
         {
             // Старт уже начатой задачи - константа из факта (см.
@@ -693,7 +748,7 @@ public sealed class Solver
 
         if (earliestEnd > endLimit)
         {
-            _dueDateWarnings.Add($"Задача {taskKey}: DueDate {dueDate:dd.MM.yyyy} уже не достижим " +
+            _warnings.Add($"Задача {taskKey}: DueDate {dueDate:dd.MM.yyyy} уже не достижим " +
                                  $"(закончится не раньше {_context.ToDate(earliestEnd.Value - 1):dd.MM.yyyy}) - ограничение пропущено");
             return;
         }

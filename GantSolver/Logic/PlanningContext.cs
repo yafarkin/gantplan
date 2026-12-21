@@ -63,7 +63,8 @@ internal sealed class PlanningContext
     public int? CalcTaskEnd(ResourceDto resource, int start, int duration)
     {
         var calendar = Calendars[resource.Name];
-        if (calendar.CalcEndOffset(start, duration) is not { } end)
+        // При нулевом остатке день подтверждения всё ещё занят, даже без FactDate.
+        if (calendar.CalcEndOffset(start, Math.Max(1, duration)) is not { } end)
         {
             return null;
         }
@@ -123,21 +124,24 @@ internal sealed class PlanningContext
     // 2) иначе, если в лимитах явно указан ResourceName - только он;
     // 3) иначе - все ресурсы с подходящей ResourceRole (солвер сам выберет
     //    из них наиболее подходящего по календарю/загрузке).
-    public List<ResourceDto> FindResourcesForTask(TaskDto task)
+    public static string? AssignedResourceName(TaskDto task)
     {
-        List<ResourceDto> resources;
-        var resourceName = task.Limit!.ResourceName;
-
-        if (task.Fact is not null && task.Fact.IsProgress)
+        if (task.Fact?.IsProgress == true)
         {
-            // trying to find, who actually do this task last time
-            var lastAssigneeRec = task.Fact.Records.LastOrDefault(x => x.ResourceName is not null);
+            var lastAssigneeRec = task.Fact.Records.LastOrDefault(x => !string.IsNullOrWhiteSpace(x.ResourceName));
             if (lastAssigneeRec is not null)
             {
-                resourceName = lastAssigneeRec.ResourceName;
+                return lastAssigneeRec.ResourceName;
             }
         }
 
+        return task.Limit!.ResourceName;
+    }
+
+    public List<ResourceDto> FindResourcesForTask(TaskDto task)
+    {
+        List<ResourceDto> resources;
+        var resourceName = AssignedResourceName(task);
         if (!string.IsNullOrWhiteSpace(resourceName))
         {
             var resource = Project.Resources.SingleOrDefault(r => r.Name == resourceName);

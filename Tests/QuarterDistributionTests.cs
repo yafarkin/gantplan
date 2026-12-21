@@ -10,6 +10,29 @@ public sealed class QuarterDistributionTests
     private static readonly DateOnly Start = new(2027, 2, 1);
 
     [Test]
+    public void CalendarQuarterEndsOnLastDayOfDecember()
+    {
+        var quarter = CalendarQuarter.Containing(new DateOnly(2026, 11, 12));
+        Assert.That(quarter, Is.EqualTo((new DateOnly(2026, 10, 1), new DateOnly(2026, 12, 31))));
+    }
+
+    [Test]
+    public void EachDeclaredWorkTypeHasItsOwnColumn()
+    {
+        foreach (var type in Enum.GetValues<WorkType>())
+        {
+            var project = new ProjectDto
+            {
+                Resources = [new ResourceDto { Name = "A" }],
+                RootTask = Assignment("A", type.ToString(), 0, 1)
+            };
+            var report = QuarterDistributionExporter.Build(project, Start, Start);
+            Assert.That(report, Does.Contain($"{type}, дни (%)").And.Contain("1 (100,00%)"));
+            Assert.That(report, Does.Not.Contain("Не загружено"));
+        }
+    }
+
+    [Test]
     public void SavedPlanRendersAllEightRowsAndEveryWorkType()
     {
         var project = SampleProject();
@@ -19,24 +42,37 @@ public sealed class QuarterDistributionTests
         Assert.That(header.Split('│').Skip(2).Take(Enum.GetValues<WorkType>().Length).Select(cell => cell.Trim()),
             Is.EqualTo(Enum.GetValues<WorkType>().Select(type => $"{type}, дни (%)")));
         var rows = report.Split('\n').Where(line => line.Contains('│')).Skip(1)
-            .Select(line => string.Join(" | ", line.Split('│').Select(cell => cell.Trim()))).ToArray();
-        Assert.That(rows, Is.EqualTo(new[]
+            .Select(line => line.Split('│', StringSplitOptions.TrimEntries)).ToArray();
+        var types = Enum.GetValues<WorkType>();
+        var business = 2 + Array.IndexOf(types, WorkType.Business);
+        var team = 2 + Array.IndexOf(types, WorkType.Team);
+        string ActiveCells(string[] row) =>
+            string.Join(" | ", row[0], row[1], row[business], row[team], row[^1]);
+
+        Assert.That(rows.Select(ActiveCells), Is.EqualTo(new[]
         {
-            "Итого | 300 | 0 (0,00%) | 120 (40,00%) | 75 (25,00%) | 0 (0,00%) | 105 (35,00%)",
-            "Роль BE | 140 | 0 (0,00%) | 60 (42,86%) | 45 (32,14%) | 0 (0,00%) | 35 (25,00%)",
-            "Роль FE | 100 | 0 (0,00%) | 30 (30,00%) | 20 (20,00%) | 0 (0,00%) | 50 (50,00%)",
-            "Роль QA | 60 | 0 (0,00%) | 30 (50,00%) | 10 (16,67%) | 0 (0,00%) | 20 (33,33%)",
-            "dev_be_1 (BE) | 50 | 0 (0,00%) | 20 (40,00%) | 15 (30,00%) | 0 (0,00%) | 15 (30,00%)",
-            "dev_be_2 (BE) | 90 | 0 (0,00%) | 40 (44,44%) | 30 (33,33%) | 0 (0,00%) | 20 (22,22%)",
-            "dev_fe_1 (FE) | 100 | 0 (0,00%) | 30 (30,00%) | 20 (20,00%) | 0 (0,00%) | 50 (50,00%)",
-            "qa_1 (QA) | 60 | 0 (0,00%) | 30 (50,00%) | 10 (16,67%) | 0 (0,00%) | 20 (33,33%)"
+            "Итого | 300 | 120 (40,00%) | 75 (25,00%) | 105 (35,00%)",
+            "Роль BE | 140 | 60 (42,86%) | 45 (32,14%) | 35 (25,00%)",
+            "Роль FE | 100 | 30 (30,00%) | 20 (20,00%) | 50 (50,00%)",
+            "Роль QA | 60 | 30 (50,00%) | 10 (16,67%) | 20 (33,33%)",
+            "dev_be_1 (BE) | 50 | 20 (40,00%) | 15 (30,00%) | 15 (30,00%)",
+            "dev_be_2 (BE) | 90 | 40 (44,44%) | 30 (33,33%) | 20 (22,22%)",
+            "dev_fe_1 (FE) | 100 | 30 (30,00%) | 20 (20,00%) | 50 (50,00%)",
+            "qa_1 (QA) | 60 | 30 (50,00%) | 10 (16,67%) | 20 (33,33%)"
         }));
+
+        foreach (var row in rows)
+        {
+            Assert.That(row, Has.Length.EqualTo(types.Length + 3));
+            Assert.That(row[2..^1].Where((_, i) => types[i] is not (WorkType.Business or WorkType.Team)),
+                Is.All.EqualTo("0 (0,00%)"));
+        }
 
         foreach (var block in new[] { rows[1..4], rows[4..] })
         {
-            for (var column = 1; column < rows[0].Split('|').Length; column++)
+            for (var column = 1; column < rows[0].Length; column++)
             {
-                int Count(string line) => int.Parse(line.Split('|')[column].Trim().Split(' ')[0]);
+                int Count(string[] cells) => int.Parse(cells[column].Split(' ')[0]);
                 Assert.That(block.Sum(Count), Is.EqualTo(Count(rows[0])));
             }
         }
@@ -90,10 +126,16 @@ public sealed class QuarterDistributionTests
         };
         var report = QuarterDistributionExporter.Build(project, Start, Start.AddDays(6), showEmpty: true);
         var row = report.Split('\n').Single(line => line.StartsWith("Итого"));
-        Assert.That(row.Split('│').Select(cell => cell.Trim()), Is.EqualTo(new[]
+        var cells = row.Split('│', StringSplitOptions.TrimEntries);
+        var expected = Enum.GetValues<WorkType>().Select(type => type switch
         {
-            "Итого", "5", "2 (40,00%)", "1 (20,00%)", "1 (20,00%)", "1 (20,00%)", "0 (0,00%)"
-        }));
+            WorkType.None => "2 (40,00%)",
+            WorkType.Business or WorkType.Team or WorkType.Other => "1 (20,00%)",
+            _ => "0 (0,00%)"
+        });
+        Assert.That(cells.Take(2), Is.EqualTo(new[] { "Итого", "5" }));
+        Assert.That(cells[2..^1], Is.EqualTo(expected));
+        Assert.That(cells[^1], Is.EqualTo("0 (0,00%)"));
         Assert.That(report, Does.Not.Contain("Квоты").And.Not.Contain("Лимит"));
 
         var overlap = Assignment("A", "Other", 0, 1) with { Id = "overlap" };
@@ -140,7 +182,9 @@ public sealed class QuarterDistributionTests
         var report = QuarterDistributionExporter.Build(project, Start, Start.AddDays(2), showEmpty: true);
         var lines = report.Split('\n').Where(line => line.Contains('│')).ToArray();
 
-        string[] Tail(string line) => line.Split('│').Skip(7).Select(cell => cell.Trim()).ToArray();
+        var freeColumn = Array.IndexOf(lines[0].Split('│', StringSplitOptions.TrimEntries), "Не загружено, дни (%)");
+        Assert.That(freeColumn, Is.GreaterThan(0));
+        string[] Tail(string line) => line.Split('│', StringSplitOptions.TrimEntries)[(freeColumn + 1)..];
 
         Assert.That(Tail(lines[0]), Is.EqualTo(new[]
         {

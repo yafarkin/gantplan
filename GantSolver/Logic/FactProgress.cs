@@ -3,7 +3,7 @@ using GantPlan.Dtos;
 namespace GantPlan.Logic;
 
 // План и факт. Fact.Records - журнал хода работ. Вручную вводится то, что
-// известно: старт, остаток, пауза и - обязательно - закрытие (Completed).
+// известно: старт, остаток, пауза и - обязательно - закрытие (Completed/Canceled).
 // По FactDate солвер сам дописывает автоматический прогресс (IsAuto):
 // старт по плану и остаток на дату среза. Перед каждым решением авто-записи
 // удаляются и считаются заново - планирование опирается только на ручные.
@@ -16,25 +16,24 @@ internal sealed class FactProgress(PlanningContext context)
 {
     // Авто-записи прошлого прогона (если план уже решали) - не факт, а
     // расчёт: убираем, чтобы планировать только по ручным записям.
-    public static void RemoveAutoFacts(TaskDto? task)
+    public static void RemoveAutoFacts(TaskDto? task, List<(TaskDto Task, TaskFactDto Fact)> previous)
     {
         if (task is null)
         {
             return;
         }
 
-        if (task.Fact is not null)
+        if (task.Fact is { } fact && fact.Records.Any(r => r.IsAuto))
         {
-            task.Fact.Records.RemoveAll(r => r.IsAuto);
-            if (task.Fact.Records.Count == 0)
-            {
-                task.Fact = null;
-            }
+            // До успешного Solve сохраняем прежний результат целиком.
+            previous.Add((task, fact));
+            var manual = fact.Records.Where(r => !r.IsAuto).ToList();
+            task.Fact = manual.Count == 0 ? null : fact with { Records = manual };
         }
 
         foreach (var child in task.Children)
         {
-            RemoveAutoFacts(child);
+            RemoveAutoFacts(child, previous);
         }
     }
 
@@ -49,7 +48,7 @@ internal sealed class FactProgress(PlanningContext context)
         context.HistoryEnd.Clear();
         foreach (var task in context.Alignment.OriginalTasks.Values.Where(t => !t.HasChild))
         {
-            var completed = task.Fact?.Records.LastOrDefault(r => r.Type == TaskFactRecordType.Completed);
+            var completed = task.Fact?.Closure;
             if (completed is null)
             {
                 continue;
@@ -58,7 +57,7 @@ internal sealed class FactProgress(PlanningContext context)
             if (FindCompletedBy(task) is not { } resource)
             {
                 warnings.Add($"Задача {task.Id} закрыта, но неизвестно, кем: граница истории исполнителя " +
-                             "не учтена - укажите ResourceName в записи Completed");
+                             $"не учтена - укажите ResourceName в записи {completed.Type}");
                 continue;
             }
 
@@ -73,7 +72,7 @@ internal sealed class FactProgress(PlanningContext context)
     // проекте один - значит, он. null - определить нельзя.
     private ResourceDto? FindCompletedBy(TaskDto task)
     {
-        var name = task.Fact?.Records.LastOrDefault(r => r.Type == TaskFactRecordType.Completed)?.ResourceName
+        var name = task.Fact?.Closure?.ResourceName
                    ?? task.Fact?.Records.LastOrDefault(r => r.ResourceName is not null)?.ResourceName
                    ?? task.Limit?.ResourceName
                    ?? task.Plan?.ResourceName;
@@ -175,8 +174,10 @@ internal sealed class FactProgress(PlanningContext context)
     {
         foreach (var task in context.Alignment.OriginalTasks.Values.Where(t => !t.HasChild))
         {
-            var completed = task.Fact?.Records.LastOrDefault(r => r.Type == TaskFactRecordType.Completed);
-            if (completed is null || task.Plan is { PlannedStart: not null, PlannedFinish: not null })
+            var completed = task.Fact?.Closure;
+            // В старых файлах нет IsAuto, но AwaitingClosure выставлял только солвер.
+            if (completed is null || task.Plan is
+                { IsAuto: false, AwaitingClosure: false, PlannedStart: not null, PlannedFinish: not null })
             {
                 continue;
             }
@@ -184,33 +185,24 @@ internal sealed class FactProgress(PlanningContext context)
             var resource = FindCompletedBy(task);
             var finish = completed.RecordedAt;
             var start = task.Fact!.StartDate
-                        ?? (resource is null || task.Limit is null
+                        ?? (resource is null || task.Limit is null or { Duration: null, TShirt: null }
                             ? finish
                             : context.ToDate(context.Calendars[resource.Name].CalcStartOffset(
                                 context.Offset(finish), context.CalcTaskLimitDuration(task, resource))));
 
             task.Plan = new TaskPlanDto
             {
-                ResourceName = task.Plan?.ResourceName ?? resource?.Name,
+                IsAuto = true,
+                ResourceName = resource?.Name ?? task.Plan?.ResourceName,
                 PlannedStart = start,
                 PlannedFinish = finish
             };
         }
     }
 
-    // Последняя запись прогресса (Started/InProgress/CorrectedDuration),
-    // предпочтительно с известным остатком Duration. Если ни у одной записи
-    // остатка нет (например, Started без Duration) - просто последняя
-    // запись прогресса, а остаток тогда берётся из лимитов задачи.
-    // Вызывается только для задач, у которых есть хотя бы одна запись
-    // Started/InProgress.
-    private static TaskFactRecordDto FindLastProgressRecord(TaskFactDto fact)
-    {
-        static bool IsProgressRecord(TaskFactRecordDto x) =>
-            x.Type is TaskFactRecordType.Started or TaskFactRecordType.InProgress
-                or TaskFactRecordType.CorrectedDuration;
-
-        return fact.Records.LastOrDefault(x => IsProgressRecord(x) && x.Duration is not null)
-               ?? fact.Records.Last(IsProgressRecord);
-    }
+    // Возобновление без оценки тоже меняет дату старта. Если остатка в
+    // последней записи нет, PrepareFixedTasks берёт оценку из Limit.
+    private static TaskFactRecordDto FindLastProgressRecord(TaskFactDto fact) =>
+        fact.Records.Last(x => x.Type is TaskFactRecordType.Started or TaskFactRecordType.InProgress
+            or TaskFactRecordType.CorrectedDuration);
 }

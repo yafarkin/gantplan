@@ -8,4 +8,9 @@
       <ProjectReference Include="..\GantSolver\GantPlan.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+      <PackageReference Include="System.CommandLine" Version="2.0.16" />
+      <InternalsVisibleTo Include="Tests" />
+    </ItemGroup>
+
 </Project>

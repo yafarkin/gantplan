@@ -7,7 +7,7 @@ namespace GantPlan.Dtos;
 public sealed record TaskLimitDto
 {
     /// <summary>
-    /// Work priority – the smaller the number, the sooner it appears on the schedule.
+    /// Work priority from 1 (highest) to 4 (lowest). Null or 0 means no priority.
     /// </summary>
     public int? Priority { get; set; }
 

@@ -1,68 +1,45 @@
 using System.Text;
 using GantPlan.Dtos;
 using GantPlan.Dtos.Enums;
+using GantPlan.Logic;
 
 namespace GantPlan.Visualize;
 
-// После расчёта строит текстовый файл с планом по людям и дням: для каждого
-// сотрудника на каждый день от начала плана до конца выводится, какой задачей
-// он занят (и каким по счёту рабочим днём этой задачи), либо что день
-// нерабочий либо задач не назначено.
+// Подневный план каждого сотрудника. По умолчанию показываем весь проект.
 public static class DailyPlanExporter
 {
     public static string Build(
         ProjectDto project,
-        DateOnly? quarterStart = null,
-        DateOnly? quarterEnd = null,
-        double unplannedWorkReserveShare = 0.20,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
         IReadOnlyCollection<string>? roles = null)
     {
-        QuarterCapacity.ValidateReserveShare(unplannedWorkReserveShare);
-
-        var (defaultStart, defaultEnd) = CalendarQuarter.Containing(project.ProjectStart);
-        var qs = quarterStart ?? defaultStart;
-        var qe = quarterEnd ?? (quarterStart.HasValue ? CalendarQuarter.Containing(qs).End : defaultEnd);
-
-        var leaves = new List<TaskDto>();
-        CollectLeaves(project.RootTask, leaves);
-
-        var tasksByResource = leaves
-            .Where(t => t.Plan?.PlannedStart is not null
-                        && t.Plan.PlannedFinish is not null
-                        && !string.IsNullOrWhiteSpace(t.Plan.ResourceName))
-            .GroupBy(t => t.Plan!.ResourceName!)
-            .ToDictionary(g => g.Key, g => g.OrderBy(t => t.Plan!.PlannedStart).ToList());
-
-        var globalNonWorking = WorkingDayCalculator.ExpandPeriods(project.GlobalCalendar?.NonWorkingDays);
-        var globalWorking = WorkingDayCalculator.ExpandPeriods(project.GlobalCalendar?.WorkingDays);
-
+        var fromDate = startDate ?? project.ProjectStart;
+        var tasksByResource = TaskTreeIndex.Build(project.RootTask).Leaves.Values
+            .Where(t => t.Plan is { PlannedStart: not null, PlannedFinish: not null, ResourceName: not null })
+            .Where(t => t.Plan!.PlannedFinish >= fromDate && (endDate is null || t.Plan.PlannedStart <= endDate))
+            .OrderBy(t => t.Plan!.PlannedStart)
+            .ToLookup(t => t.Plan!.ResourceName!);
         var resources = project.Resources.Where(r => roles is null || roles.Contains(r.Role)).ToList();
-
-        var endDate = project.ProjectStart;
-        foreach (var resource in resources)
+        var toDate = endDate ?? resources.SelectMany(r => tasksByResource[r.Name])
+            .Select(t => t.Plan!.PlannedFinish!.Value).Append(fromDate).Max();
+        if (toDate < fromDate)
         {
-            if (!tasksByResource.TryGetValue(resource.Name, out var tasks)) continue;
-            foreach (var task in tasks)
-            {
-                if (task.Plan!.PlannedFinish!.Value > endDate)
-                {
-                    endDate = task.Plan!.PlannedFinish!.Value;
-                }
-            }
+            throw new ArgumentOutOfRangeException(nameof(endDate));
         }
 
         var body = new StringBuilder();
-        var rows = new List<CapacityRow>();
-
         foreach (var resource in resources)
         {
-            var tasks = tasksByResource.GetValueOrDefault(resource.Name) ?? [];
-
-            var resourceNonWorking = WorkingDayCalculator.ExpandPeriods(resource.Calendar?.NonWorkingDays);
-            var resourceWorking = WorkingDayCalculator.ExpandPeriods(resource.Calendar?.WorkingDays);
+            var tasks = tasksByResource[resource.Name];
+            // Счётчик дней относится ко всей задаче, даже если в отчёт попала её часть.
+            var firstDate = tasks.Select(t => t.Plan!.PlannedStart!.Value).Append(fromDate).Min();
+            var lastDate = tasks.Select(t => t.Plan!.PlannedFinish!.Value).Append(toDate).Max();
+            var calendar = new CalendarLogic(lastDate.DayNumber - firstDate.DayNumber + 1,
+                firstDate, project.GlobalCalendar, resource.Calendar);
 
             body.AppendLine($"=== {resource.Name} ===");
-            for (var day = project.ProjectStart; day <= endDate; day = day.AddDays(1))
+            for (var day = fromDate; day <= toDate; day = day.AddDays(1))
             {
                 var dateStr = FormatDate(day);
                 if ((resource.AvailFrom is { } from && day < from)
@@ -72,7 +49,7 @@ public static class DailyPlanExporter
                     continue;
                 }
 
-                if (!WorkingDayCalculator.IsWorkingDay(day, globalNonWorking, globalWorking, resourceNonWorking, resourceWorking))
+                if (!calendar.IsWorkingDay(day.DayNumber - firstDate.DayNumber))
                 {
                     body.AppendLine($"{resource.Name}: {dateStr}; не рабочий день");
                     continue;
@@ -85,59 +62,16 @@ public static class DailyPlanExporter
                     continue;
                 }
 
-                var total = WorkingDayCalculator.CountWorkingDays(
-                    task.Plan!.PlannedStart!.Value, task.Plan!.PlannedFinish!.Value,
-                    globalNonWorking, globalWorking, resourceNonWorking, resourceWorking);
-                var index = WorkingDayCalculator.CountWorkingDays(
-                    task.Plan!.PlannedStart!.Value, day,
-                    globalNonWorking, globalWorking, resourceNonWorking, resourceWorking);
-
+                var start = task.Plan!.PlannedStart!.Value;
+                var total = calendar.CalcWorkingDaysCount(start, task.Plan.PlannedFinish!.Value);
+                var index = calendar.CalcWorkingDaysCount(start, day);
                 body.AppendLine(FormatTaskLine(resource.Name, dateStr, task, index, total));
             }
 
-            var (qAvail, qBiz, qNonBiz) = CountQuarter(
-                tasks, resource, qs, qe, globalNonWorking, globalWorking, resourceNonWorking, resourceWorking);
-            var row = new CapacityRow(resource.Name, CapacityReport.NormalizeRole(resource.Role),
-                qAvail, qBiz, qNonBiz,
-                QuarterCapacity.Calculate(qAvail, qBiz, qNonBiz, unplannedWorkReserveShare));
-            rows.Add(row);
-
-            var allocation = row.Allocation;
-            body.AppendLine($"{resource.Name}, итог за период: рабочих дней {qAvail} = " +
-                            $"{allocation.Quota} резерв + {allocation.Capacity} ёмкость.");
-            body.AppendLine($"  бизнес {qBiz} ({Pct(qBiz, allocation.Capacity)} ёмкости);  " +
-                            $"не-бизнес {qNonBiz} ({Pct(qNonBiz, allocation.Capacity)});  " +
-                            $"свободно сверх резерва {allocation.Idle} ({Pct(allocation.Idle, allocation.Capacity)})");
-            body.AppendLine(allocation.Overload > 0
-                ? $"  резерв обеспечен: {row.CoveredReserve} из {allocation.Quota};  " +
-                  $"НЕ ХВАТАЕТ {allocation.Overload} дн."
-                : $"  резерв обеспечен: {row.CoveredReserve} из {allocation.Quota}.");
             body.AppendLine();
         }
 
-        var sb = new StringBuilder();
-        sb.AppendLine($"===== Сводка за период {FormatDateShort(qs)} – {FormatDateShort(qe)} =====");
-        sb.AppendLine(roles is null ? "Роли: все" : $"Роли: {string.Join(", ", roles)}");
-        sb.Append(CapacityReport.Render(rows, unplannedWorkReserveShare));
-        sb.AppendLine();
-        sb.Append(body.ToString());
-
-        return sb.ToString();
-    }
-
-    private static void CollectLeaves(TaskDto task, List<TaskDto> leaves)
-    {
-        if (task.HasChild)
-        {
-            foreach (var child in task.Children)
-            {
-                CollectLeaves(child, leaves);
-            }
-        }
-        else
-        {
-            leaves.Add(task);
-        }
+        return body.ToString();
     }
 
     private static string FormatTaskLine(string resourceName, string dateStr, TaskDto task, int index, int total)
@@ -153,58 +87,7 @@ public static class DailyPlanExporter
         return $"{resourceName}: {dateStr}; {namePart}{size}, {index}/{total}";
     }
 
-    private static bool IsBusiness(TaskDto task)
-    {
-        var workTypeStr = task.Tags?.GetValueOrDefault(TaskTagKeys.WorkType);
-        return Enum.TryParse<WorkType>(workTypeStr, out var workType) && workType == WorkType.Business;
-    }
-
-    // Считает по окну квартала: доступные рабочие дни и сколько из них ушло на
-    // бизнес/не-бизнес задачи (дни без задачи в счётчики не попадают).
-    private static (int avail, int biz, int nonBiz) CountQuarter(
-        ICollection<TaskDto> tasks, ResourceDto resource, DateOnly from, DateOnly to,
-        DateOnly[] globalNonWorking, DateOnly[] globalWorking,
-        DateOnly[] resourceNonWorking, DateOnly[] resourceWorking)
-    {
-        var avail = 0;
-        var biz = 0;
-        var nonBiz = 0;
-
-        for (var day = from; day <= to; day = day.AddDays(1))
-        {
-            if ((resource.AvailFrom is { } availableFrom && day < availableFrom)
-                || (resource.AvailTo is { } availableTo && day > availableTo)
-                || !WorkingDayCalculator.IsWorkingDay(day, globalNonWorking, globalWorking, resourceNonWorking, resourceWorking))
-            {
-                continue;
-            }
-
-            avail++;
-            var task = tasks.FirstOrDefault(t => day >= t.Plan!.PlannedStart && day <= t.Plan!.PlannedFinish);
-            if (task is null)
-            {
-                continue;
-            }
-
-            if (IsBusiness(task))
-            {
-                biz++;
-            }
-            else
-            {
-                nonBiz++;
-            }
-        }
-
-        return (avail, biz, nonBiz);
-    }
-
-    private static string Pct(int value, int total) =>
-        total > 0 ? $"{(int)Math.Round(100.0 * value / total, MidpointRounding.AwayFromZero)}%" : "0%";
-
     private static string FormatDate(DateOnly day) => $"{day:dd.MM.yyyy}, {DayAbbreviation(day.DayOfWeek)}.";
-
-    private static string FormatDateShort(DateOnly day) => $"{day:dd.MM.yyyy}";
 
     private static string DayAbbreviation(DayOfWeek day) => day switch
     {

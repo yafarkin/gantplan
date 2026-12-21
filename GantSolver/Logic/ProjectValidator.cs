@@ -1,4 +1,5 @@
 using GantPlan.Dtos;
+using GantPlan.Dtos.Enums;
 
 namespace GantPlan.Logic;
 
@@ -123,9 +124,26 @@ public static class ProjectValidator
 
         // Отключённым/завершённым задачам Solver исполнителя не подбирает
         // (см. Solver.CreateTasksIntervals), так что для них это не ошибка.
-        if (!task.CanSkipTask && !ResourceResolves(task.Limit, resources))
+        if (!task.CanSkipTask)
         {
-            errors.Add($"Can't find resource for task {task.Id}");
+            var name = PlanningContext.AssignedResourceName(task);
+            var count = string.IsNullOrWhiteSpace(name)
+                ? resources.Count(r => r.Role == task.Limit.ResourceRole)
+                : resources.Count(r => r.Name == name);
+            if (count == 0)
+            {
+                errors.Add($"Can't find resource for task {task.Id}");
+            }
+            else if (count > 1 && task.Fact?.IsProgress == true)
+            {
+                errors.Add($"Task {task.Id} is in progress with multiple possible assignees. Specify ResourceName");
+            }
+
+            if (task.Limit.Duration is <= 0 ||
+                (task.Limit.Duration is null && task.Limit.TShirt is not (>= TShirtType.XS and <= TShirtType.XL)))
+            {
+                errors.Add($"Task {task.Id} requires a positive Duration or a valid TShirt");
+            }
         }
 
         // Иначе модель заведомо невыполнима, а солвер сообщит об этом лишь
@@ -142,16 +160,6 @@ public static class ProjectValidator
                 errors.Add($"Task {task.Id} refers to unknown predecessor {predecessorId}");
             }
         }
-    }
-
-    private static bool ResourceResolves(TaskLimitDto limit, IReadOnlyCollection<ResourceDto> resources)
-    {
-        if (!string.IsNullOrWhiteSpace(limit.ResourceName))
-        {
-            return resources.Any(r => r.Name == limit.ResourceName);
-        }
-
-        return resources.Any(r => r.Role == limit.ResourceRole);
     }
 
     // Разворачивает PredecessorIds всех листьев в рёбра leaf -> leaf через

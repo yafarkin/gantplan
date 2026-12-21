@@ -4,6 +4,10 @@ namespace GantPlan.Dtos;
 
 public sealed record TaskPlanDto
 {
+    // Позволяет после загрузки project.json отличить расчёт от дат, заданных вручную.
+    [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public bool IsAuto { get; init; }
+
     // Исполнитель; null - если неизвестен (например, у закрытой задачи,
     // по которой нигде не записано, кто её делал).
     public string? ResourceName { get; set; }

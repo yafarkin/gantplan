@@ -22,6 +22,7 @@
 
     <ItemGroup>
       <ProjectReference Include="..\GantSolver\GantPlan.csproj" />
+      <ProjectReference Include="..\Planner\Planner.csproj" />
     </ItemGroup>
 
 </Project>
