@@ -3,8 +3,9 @@ using System.Globalization;
 
 namespace Planner;
 
-internal sealed record SolveOptions(int MaxSeconds, bool StopOnStall, bool ShowEmpty, bool DailyPlan);
-internal sealed record ReportOptions(string Path, DateOnly? Start, DateOnly? End, bool ShowEmpty, bool DailyPlan);
+internal sealed record SolveOptions(int MaxSeconds, bool StopOnStall, bool ShowEmpty, bool DailyPlan, bool ReportMd = false);
+internal sealed record ReportOptions(string Path, DateOnly? Start, DateOnly? End, bool ShowEmpty, bool DailyPlan,
+    bool ReportMd = false);
 
 internal static class PlannerCli
 {
@@ -13,7 +14,7 @@ internal static class PlannerCli
         var seconds = new Argument<int>("seconds")
         {
             Description = "Лимит времени решения в секундах.",
-            DefaultValueFactory = _ => 30,
+            DefaultValueFactory = _ => 120,
             CustomParser = result =>
             {
                 var text = result.Tokens.Single().Value;
@@ -37,14 +38,19 @@ internal static class PlannerCli
             Recursive = true,
             Description = "Записать расписание по сотрудникам и дням в daily_plan.txt."
         };
+        var reportMd = new Option<bool>("--report-md")
+        {
+            Recursive = true,
+            Description = "Записать таблицу распределения рабочего времени в distribution.md."
+        };
 
         var root = new RootCommand("Рассчитать план проекта и показать распределение рабочего времени.")
         {
             Arguments = { seconds },
-            Options = { stopOnStall, showEmpty, dailyPlan }
+            Options = { stopOnStall, showEmpty, dailyPlan, reportMd }
         };
         root.SetAction((result, _) => solve(new SolveOptions(result.GetValue(seconds),
-            result.GetValue(stopOnStall), result.GetValue(showEmpty), result.GetValue(dailyPlan))));
+            result.GetValue(stopOnStall), result.GetValue(showEmpty), result.GetValue(dailyPlan), result.GetValue(reportMd))));
 
         var path = new Argument<string>("file")
         {
@@ -81,7 +87,7 @@ internal static class PlannerCli
         {
             var dates = result.GetValue(period);
             return report(new ReportOptions(result.GetRequiredValue(path), dates?.Start, dates?.End,
-                result.GetValue(showEmpty), result.GetValue(dailyPlan)));
+                result.GetValue(showEmpty), result.GetValue(dailyPlan), result.GetValue(reportMd)));
         });
         root.Subcommands.Add(saved);
         return root;

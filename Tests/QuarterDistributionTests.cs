@@ -246,6 +246,56 @@ public sealed class QuarterDistributionTests
             Is.EqualTo(new[] { "Команда / роль / сотрудник │ Всего дней", "Итого                      │          0" }));
     }
 
+    [Test]
+    public void MarkdownSharesConsoleRowsAndFiltersWithoutTerminalFormatting()
+    {
+        var report = QuarterDistributionExporter.Prepare(SampleProject(), Start, Start.AddDays(99), roles: ["BE"]);
+        var console = report.ToConsole(boldTotal: true);
+        var md = report.ToMarkdown();
+        Assert.That(md, Does.StartWith("# Распределение рабочего времени")
+            .And.Contain("Период 01.02.2027 – 11.05.2027 включительно.")
+            .And.Contain("Роли в выборке — BE.").And.Not.Contain("Роль FE"));
+        Assert.That(md.Contains('\u001b'), Is.False);
+        Assert.That(md.Contains('│'), Is.False);
+        var table = md.Split('\n', StringSplitOptions.TrimEntries).Where(line => line.StartsWith('|')).ToArray();
+        Assert.That(table[1], Is.EqualTo("| :--- | ---: | ---: | ---: | ---: |"));
+        Assert.That(table[2], Is.EqualTo("| **Итого** | **140** | **60 (42,86%)** | **45 (32,14%)** | **35 (25,00%)** |"));
+        var cells = table.Where((_, i) => i != 1)
+            .Select(line => line.Trim('|').Replace("**", "").Replace(@"\_", "_").Split('|', StringSplitOptions.TrimEntries));
+        var expected = console.Replace("\u001b[1m", "").Replace("\u001b[0m", "").Split('\n')
+            .Where(line => line.Contains('│')).Select(line => line.Split('│', StringSplitOptions.TrimEntries));
+        Assert.That(cells, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void MarkdownProtectsColumnsAndRowsFromMarkupInNamesAndTags()
+    {
+        const string name = "Аня|Борис\n[тест]";
+        var task = Assignment(name, "Team", 0, 1);
+        task.Tags!["Stream|A"] = "<core>&*Ops*";
+        var project = new ProjectDto
+        {
+            Resources = [new ResourceDto { Name = name, Role = @"QA\Lead" }],
+            RootTask = task
+        };
+        var md = QuarterDistributionExporter.Prepare(project, Start, Start).ToMarkdown();
+        Assert.That(md, Does.Contain(@"Аня\|Борис \[тест\] (QA\\Lead)")
+            .And.Contain(@"Stream\|A=&lt;core&gt;&amp;\*Ops\*"));
+        Assert.That(md.Split('\n').Count(line => line.StartsWith('|')), Is.EqualTo(5));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void MarkdownHandlesZeroCapacityAndEmptyColumns(bool showEmpty)
+    {
+        var md = QuarterDistributionExporter.Prepare(SampleProject(), Start, Start,
+            roles: ["missing"], showEmpty: showEmpty).ToMarkdown();
+        Assert.That(md.Contains("0 (—)"), Is.EqualTo(showEmpty));
+        foreach (var type in Enum.GetValues<WorkType>())
+            Assert.That(md.Contains($"{type}, дни (%)"), Is.EqualTo(showEmpty));
+        if (!showEmpty) Assert.That(md, Does.Contain("| **Итого** | **0** |"));
+    }
+
     private static TaskDto Assignment(string person, string type, int offset, int days) => new()
     {
         Id = $"{person}-{type}",

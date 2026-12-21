@@ -4,10 +4,12 @@ namespace Tests;
 
 public sealed class PlannerCliTests
 {
-    [TestCase("", 30, false, false, false)]
-    [TestCase("120 --stop-on-stall --show-empty", 120, true, true, false)]
-    [TestCase("--daily-plan 45 --show-empty", 45, false, true, true)]
-    public async Task SolveFlagsAreIndependent(string command, int seconds, bool stop, bool showEmpty, bool daily)
+    [TestCase("", 120, false, false, false, false)]
+    [TestCase("30 --stop-on-stall --show-empty", 30, true, true, false, false)]
+    [TestCase("--daily-plan 45 --show-empty", 45, false, true, true, false)]
+    [TestCase("--report-md", 120, false, false, false, true)]
+    [TestCase("240 --report-md --daily-plan --show-empty", 240, false, true, true, true)]
+    public async Task SolveFlagsAreIndependent(string command, int seconds, bool stop, bool showEmpty, bool daily, bool md)
     {
         SolveOptions? received = null;
         var root = PlannerCli.Create(options =>
@@ -17,7 +19,7 @@ public sealed class PlannerCliTests
         }, _ => throw new AssertionException("Неожиданный запуск отчёта"));
 
         Assert.That(await root.Parse(command).InvokeAsync(), Is.Zero);
-        Assert.That(received, Is.EqualTo(new SolveOptions(seconds, stop, showEmpty, daily)));
+        Assert.That(received, Is.EqualTo(new SolveOptions(seconds, stop, showEmpty, daily, md)));
     }
 
     [TestCase("--report")]
@@ -33,10 +35,10 @@ public sealed class PlannerCliTests
         Assert.That(await root.Parse(command).InvokeAsync(), Is.Zero);
         Assert.That(received, Is.EqualTo(new ReportOptions("project.json", null, null, false, false)));
 
-        string[] args = ["--daily-plan", command, "my plan.json", "2027-01-01", "2027-03-31", "--show-empty"];
+        string[] args = ["--daily-plan", command, "my plan.json", "2027-01-01", "2027-03-31", "--show-empty", "--report-md"];
         Assert.That(await root.Parse(args).InvokeAsync(), Is.Zero);
         Assert.That(received, Is.EqualTo(new ReportOptions("my plan.json", new DateOnly(2027, 1, 1),
-            new DateOnly(2027, 3, 31), true, true)));
+            new DateOnly(2027, 3, 31), true, true, true)));
     }
 
     [TestCase("bad")]

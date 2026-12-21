@@ -8,9 +8,6 @@ using Newtonsoft.Json;
 using Planner;
 using Planner.SourcePlans;
 
-// TODO:
-//   • Add a production model.
-
 return await PlannerCli.Create(RunSolver, ShowSavedReport).Parse(args).InvokeAsync();
 
 static async Task<int> RunSolver(SolveOptions options)
@@ -50,7 +47,7 @@ static async Task<int> RunSolver(SolveOptions options)
     if (s.Status == CpSolverStatus.Feasible && !s.StoppedForStagnation)
     {
         Console.WriteLine($"  Оптимальность не доказана за {maxSeconds} с - план может отличаться от прогона к прогону; " +
-                          "больший лимит - первым аргументом: dotnet run -- 120");
+                          $"увеличить лимит можно первым аргументом: dotnet run -- {Math.Min(int.MaxValue, 2L * maxSeconds)}");
     }
 
     foreach (var warning in s.Warnings)
@@ -94,7 +91,7 @@ static async Task<int> RunSolver(SolveOptions options)
     // Берём календарный квартал, в который попадает начало плана.
     var (qs, qe) = CalendarQuarter.Containing(project.ProjectStart);
 
-    PrintDistribution(project, qs, qe, options.ShowEmpty);
+    var reportOk = await WriteDistribution(project, qs, qe, options.ShowEmpty, options.ReportMd);
     if (options.DailyPlan)
     {
         await WriteDailyPlan(project);
@@ -113,7 +110,7 @@ static async Task<int> RunSolver(SolveOptions options)
     TaskTreeDataPreparer.GenerateHtml("Templates/task_tree_template.html", "timeline.html", treeContext);
     RevealFile("timeline.html");
 
-    return 0;
+    return options.ReportMd && !reportOk ? 1 : 0;
 }
 
 static async Task WriteDailyPlan(ProjectDto project, DateOnly? start = null, DateOnly? end = null)
@@ -130,7 +127,8 @@ static async Task<int> ShowSavedReport(ReportOptions options)
         var saved = JsonConvert.DeserializeObject<ProjectDto>(await File.ReadAllTextAsync(options.Path))
             ?? throw new InvalidDataException("Файл плана пуст.");
         var quarter = CalendarQuarter.Containing(saved.ProjectStart);
-        if (!PrintDistribution(saved, options.Start ?? quarter.Start, options.End ?? quarter.End, options.ShowEmpty))
+        if (!await WriteDistribution(saved, options.Start ?? quarter.Start, options.End ?? quarter.End,
+                options.ShowEmpty, options.ReportMd))
         {
             return 1;
         }
@@ -150,18 +148,29 @@ static async Task<int> ShowSavedReport(ReportOptions options)
     }
 }
 
-static bool PrintDistribution(ProjectDto project, DateOnly start, DateOnly end, bool showEmpty)
+static async Task<bool> WriteDistribution(ProjectDto project, DateOnly start, DateOnly end, bool showEmpty, bool reportMd)
 {
+    const string path = "distribution.md";
     try
     {
-        Console.WriteLine(QuarterDistributionExporter.Build(project, start, end,
-            boldTotal: !Console.IsOutputRedirected && Environment.GetEnvironmentVariable("TERM") != "dumb",
-            showEmpty: showEmpty));
+        var report = QuarterDistributionExporter.Prepare(project, start, end, showEmpty: showEmpty);
+        Console.WriteLine(report.ToConsole(
+            boldTotal: !Console.IsOutputRedirected && Environment.GetEnvironmentVariable("TERM") != "dumb"));
+        if (reportMd)
+        {
+            await File.WriteAllTextAsync(path, report.ToMarkdown());
+            Console.WriteLine($"Отчёт по распределению записан в {Path.GetFullPath(path)}");
+        }
         return true;
     }
     catch (InvalidDataException exception)
     {
         Console.Error.WriteLine($"Таблица загрузки недоступна. {exception.Message}");
+        return false;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine($"Не удалось записать {path}. {exception.Message}");
         return false;
     }
 }
