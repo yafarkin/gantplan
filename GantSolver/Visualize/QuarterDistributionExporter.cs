@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text;
 using GantPlan.Dtos;
 using GantPlan.Dtos.Enums;
-using GantPlan.Logic;
 
 namespace GantPlan.Visualize;
 
@@ -21,50 +20,65 @@ public sealed class QuarterDistributionExporter
         _roleCount = roleCount;
     }
 
+    public static string Build(ProjectDto project, IReadOnlyCollection<string>? roles = null,
+        bool boldTotal = false, bool showEmpty = false) =>
+        Prepare(project, roles, showEmpty).ToConsole(boldTotal);
+
     public static string Build(ProjectDto project, DateOnly quarterStart, DateOnly quarterEnd,
         IReadOnlyCollection<string>? roles = null, bool boldTotal = false, bool showEmpty = false) =>
         Prepare(project, quarterStart, quarterEnd, roles, showEmpty).ToConsole(boldTotal);
 
-    // Оба формата используют готовые ячейки, включая фильтрацию и округление.
+    public static QuarterDistributionExporter Prepare(ProjectDto project,
+        IReadOnlyCollection<string>? roles = null, bool showEmpty = false) =>
+        PrepareTable(DistributionReportCalculator.Calculate(project, roles), roles, showEmpty);
+
     public static QuarterDistributionExporter Prepare(ProjectDto project, DateOnly quarterStart, DateOnly quarterEnd,
-        IReadOnlyCollection<string>? roles = null, bool showEmpty = false)
+        IReadOnlyCollection<string>? roles = null, bool showEmpty = false) =>
+        PrepareTable(DistributionReportCalculator.CalculatePeriod(project, quarterStart, quarterEnd, roles),
+            roles, showEmpty);
+
+    private static QuarterDistributionExporter PrepareTable(DistributionReportDto report,
+        IReadOnlyCollection<string>? selectedRoles, bool showEmpty)
     {
-        if (quarterEnd < quarterStart)
-        {
-            throw new ArgumentOutOfRangeException(nameof(quarterEnd));
-        }
-
-        var endExclusive = quarterEnd.AddDays(1);
-        var report = PlannedQuarterCalendars.Calculate(project, quarterStart, endExclusive, roles);
-        if (report is null)
-        {
-            throw new InvalidDataException("Нет рассчитанного плана для отчёта по загрузке.");
-        }
-
-        var periodDays = endExclusive.DayNumber - quarterStart.DayNumber;
-        var globalCalendar = new CalendarLogic(periodDays, quarterStart, project.GlobalCalendar, null);
         var details = new List<string>
         {
-            $"Период {quarterStart:dd.MM.yyyy} – {quarterEnd:dd.MM.yyyy} включительно.",
-            $"Рабочих дней по глобальному календарю — {periodDays - globalCalendar.NonWorkingDays.Count}."
+            $"Период {report.PeriodStart:dd.MM.yyyy} – {report.PeriodEnd:dd.MM.yyyy} включительно.",
+            $"Рабочих дней по глобальному календарю — {report.GlobalWorkingDays}."
         };
-        if (roles is not null) details.Add($"Роли в выборке — {string.Join(", ", roles)}.");
-        return PrepareTable(details.ToArray(), report, showEmpty);
-    }
+        if (selectedRoles is not null) details.Add($"Роли в выборке — {string.Join(", ", selectedRoles)}.");
+        var finish = report.PlannedFinish?.ToString("dd.MM.yyyy", Russian) ?? "—";
+        if (report.ExpectedEndDate is null)
+        {
+            details.Add($"Окончание по плану — {finish}.");
+            details.Add("Внимание! Поле ExpectedEndDate не задано. Перегруз проекта не рассчитан.");
+        }
+        else if (!report.HasDeadlineComparison)
+        {
+            details.Add($"Срез за указанные даты. Ожидаемое окончание — {report.ExpectedEndDate:dd.MM.yyyy}. " +
+                        $"Окончание по плану — {finish}. Для оценки перегруза запустите report без дат.");
+        }
+        else
+        {
+            details.Add($"Ожидаемое окончание — {report.PeriodEnd:dd.MM.yyyy}. Окончание по плану — {finish}.");
+            if (report.Total.AfterEnd > 0)
+            {
+                details.Add($"Внимание! За сроком — {report.Total.AfterEnd} чел.-дн. Задач за сроком — {report.Total.LateTaskCount}.");
+                details.Add($"Перегруз команды — {report.Total.Overload} чел.-дн. " +
+                            $"Перегружено сотрудников — {report.Employees.Count(r => r.Overload > 0)}.");
+            }
+        }
 
-    private static QuarterDistributionExporter PrepareTable(string[] details, QuarterDistribution report, bool showEmpty)
-    {
-        var totals = report.Total.Days;
-        var tagColumns = totals.TagKeys.Order(StringComparer.Ordinal)
-            .SelectMany(key => totals.TagValues(key).Order(StringComparer.Ordinal)
-                .Select(value => new TagColumn(key, value)).Append(new TagColumn(key, null)));
+        var totals = report.Total;
+        var tagColumns = totals.ByTag.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .SelectMany(pair => pair.Value.Keys.Order(StringComparer.Ordinal)
+                .Select(value => new TagColumn(pair.Key, value)).Append(new TagColumn(pair.Key, null)));
         DistributionColumn[] columns =
         [
             .. Enum.GetValues<WorkType>().Select(type => new DistributionColumn(
-                $"{type}, дни (%)", days => days.Count(type))),
-            new("Не загружено, дни (%)", days => days.Free),
+                $"{type}, дни (%)", row => row.ByType.GetValueOrDefault(type))),
+            new("Не загружено, дни (%)", row => row.Free),
             .. tagColumns.Select(column => new DistributionColumn(
-                column.Label, days => days.TagCount(column.Key, column.Value)))
+                column.Label, row => row.TagCount(column.Key, column.Value)))
         ];
 
         var roles = report.Roles;
@@ -72,15 +86,42 @@ public sealed class QuarterDistributionExporter
         if (!showEmpty)
         {
             columns = columns.Where(column => column.Count(totals) > 0).ToArray();
-            roles = roles.Where(row => row.Days.Capacity > 0).ToArray();
-            employees = employees.Where(row => row.Days.Capacity > 0).ToArray();
+            roles = roles.Where(row => row.Capacity > 0 || row.Planned > 0).ToArray();
+            employees = employees.Where(row => row.Capacity > 0 || row.Planned > 0).ToArray();
         }
 
-        string[] header = ["Команда / роль / сотрудник", "Всего дней", .. columns.Select(column => column.Label)];
+        var metrics = new List<(string Label, Func<DistributionRowDto, string> Format)>
+        {
+            (report.HasDeadlineComparison ? "Доступно" : "Всего дней", row => row.Capacity.ToString(Russian))
+        };
+        if (report.HasDeadlineComparison)
+        {
+            metrics.Add(("Запланировано", row => row.Planned.ToString(Russian)));
+            metrics.Add(("Загрузка", row => row.LoadPercent is { } percent ? percent.ToString("F2", Russian) + "%" : "—"));
+            if (showEmpty || employees.Any(row => row.Overload > 0))
+                metrics.Add(("Перегруз", row => row.Overload?.ToString(Russian) ?? "—"));
+            if (showEmpty || totals.AfterEnd > 0)
+            {
+                metrics.Add(("За сроком", row => row.AfterEnd?.ToString(Russian) ?? "—"));
+                metrics.Add(("Задач за сроком", row => row.LateTaskCount?.ToString(Russian) ?? "—"));
+            }
+        }
+
+        string[] header = ["Команда / роль / сотрудник", .. metrics.Select(m => m.Label), .. columns.Select(c => c.Label)];
         var rows = new[] { report.Total }.Concat(roles).Concat(employees)
-            .Select(row => RowCells(row, columns)).Prepend(header).ToArray();
-        return new QuarterDistributionExporter(details, rows, roles.Count);
+            .Select(row => new[] { Label(row) }.Concat(metrics.Select(m => m.Format(row)))
+                .Concat(columns.Select(c => FormatCell(c.Count(row), row.Capacity))).ToArray())
+            .Prepend(header).ToArray();
+        return new QuarterDistributionExporter(details.ToArray(), rows, roles.Count);
     }
+
+    private static string Label(DistributionRowDto row) => row switch
+    {
+        { ResourceName: not null } => $"{row.ResourceName} ({row.Role})",
+        { Role: null } => "Итого",
+        { Role: DistributionReportCalculator.UnspecifiedRole } => row.Role,
+        _ => $"Роль {row.Role}"
+    };
 
     public string ToConsole(bool boldTotal = false)
     {
@@ -109,7 +150,11 @@ public sealed class QuarterDistributionExporter
     {
         var sb = new StringBuilder();
         sb.AppendLine($"# {Title}").AppendLine();
-        foreach (var detail in _details) sb.AppendLine(MarkdownText(detail));
+        foreach (var detail in _details)
+        {
+            var text = MarkdownText(detail);
+            sb.AppendLine(detail.StartsWith("Внимание!", StringComparison.Ordinal) ? $"**{text}**  " : $"{text}  ");
+        }
         sb.AppendLine();
 
         void WriteRow(IEnumerable<string> cells) =>
@@ -140,14 +185,7 @@ public sealed class QuarterDistributionExporter
         return sb.ToString();
     }
 
-    private static string[] RowCells(DistributionRow row, IEnumerable<DistributionColumn> columns)
-    {
-        var days = row.Days;
-        return [row.Label, days.Capacity.ToString(Russian),
-            .. columns.Select(column => FormatCell(column.Count(days), days.Capacity))];
-    }
-
-    private sealed record DistributionColumn(string Label, Func<DistributionDays, long> Count);
+    private sealed record DistributionColumn(string Label, Func<DistributionRowDto, long> Count);
 
     private sealed record TagColumn(string Key, string? Value)
     {

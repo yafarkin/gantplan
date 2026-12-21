@@ -1,8 +1,27 @@
+using Newtonsoft.Json;
+
 namespace GantPlan.Dtos;
 
 public sealed record ProjectDto
 {
     public DateOnly ProjectStart { get; init; }
+
+    /// <summary>
+    /// Ожидаемый последний день проекта включительно. Определяет доступную
+    /// ёмкость отчёта, но не ограничивает поиск расписания.
+    /// Без этой даты перегруз проекта не рассчитывается.
+    /// </summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public DateOnly? ExpectedEndDate { get; init; }
+
+    public void ValidatePeriod()
+    {
+        if (ExpectedEndDate is { } end && (end < ProjectStart || end == DateOnly.MaxValue))
+        {
+            throw new InvalidDataException("Укажите ExpectedEndDate не раньше ProjectStart и до 9999-12-31.");
+        }
+    }
+
     public DateOnly? FactDate { get; set; }
 
     public TaskDto RootTask { get; init; } = null!;

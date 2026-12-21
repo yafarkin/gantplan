@@ -13,18 +13,15 @@ return await PlannerCli.Create(RunSolver, ShowSavedReport).Parse(args).InvokeAsy
 static async Task<int> RunSolver(SolveOptions options)
 {
     ProjectDto project;
-
-    if (File.Exists("project.json"))
+    try
     {
-        Console.WriteLine("Reading project.json");
-        var inputJson = File.ReadAllText("project.json");
-        project = JsonConvert.DeserializeObject<ProjectDto>(inputJson)!;
-
-        project.FactDate = new DateOnly(2026, 1, 17);
+        project = File.Exists("project.json") ? await ReadProject("project.json") : DemoProject.Build();
     }
-    else
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                                       or JsonException or InvalidDataException)
     {
-        project = DemoProject.Build();
+        Console.Error.WriteLine(exception.Message);
+        return 1;
     }
 
     var s = new Solver
@@ -88,10 +85,7 @@ static async Task<int> RunSolver(SolveOptions options)
         }
     }
 
-    // Берём календарный квартал, в который попадает начало плана.
-    var (qs, qe) = CalendarQuarter.Containing(project.ProjectStart);
-
-    var reportOk = await WriteDistribution(project, qs, qe, options.ShowEmpty, options.ReportMd);
+    var reportOk = await WriteDistribution(project, options.ShowEmpty, options.ReportMd);
     if (options.DailyPlan)
     {
         await WriteDailyPlan(project);
@@ -113,6 +107,22 @@ static async Task<int> RunSolver(SolveOptions options)
     return options.ReportMd && !reportOk ? 1 : 0;
 }
 
+static async Task<ProjectDto> ReadProject(string path)
+{
+    var json = await File.ReadAllTextAsync(path);
+    try
+    {
+        var project = JsonConvert.DeserializeObject<ProjectDto>(json)
+            ?? throw new InvalidDataException("Файл плана пуст.");
+        project.ValidatePeriod();
+        return project;
+    }
+    catch (JsonException ex) when (ex.Message.Contains(nameof(ProjectDto.ExpectedEndDate), StringComparison.OrdinalIgnoreCase))
+    {
+        throw new InvalidDataException($"В {path} укажите ExpectedEndDate в формате ГГГГ-ММ-ДД рядом с ProjectStart.", ex);
+    }
+}
+
 static async Task WriteDailyPlan(ProjectDto project, DateOnly? start = null, DateOnly? end = null)
 {
     const string path = "daily_plan.txt";
@@ -124,11 +134,8 @@ static async Task<int> ShowSavedReport(ReportOptions options)
 {
     try
     {
-        var saved = JsonConvert.DeserializeObject<ProjectDto>(await File.ReadAllTextAsync(options.Path))
-            ?? throw new InvalidDataException("Файл плана пуст.");
-        var quarter = CalendarQuarter.Containing(saved.ProjectStart);
-        if (!await WriteDistribution(saved, options.Start ?? quarter.Start, options.End ?? quarter.End,
-                options.ShowEmpty, options.ReportMd))
+        var saved = await ReadProject(options.Path);
+        if (!await WriteDistribution(saved, options.ShowEmpty, options.ReportMd, options.Start, options.End))
         {
             return 1;
         }
@@ -148,12 +155,15 @@ static async Task<int> ShowSavedReport(ReportOptions options)
     }
 }
 
-static async Task<bool> WriteDistribution(ProjectDto project, DateOnly start, DateOnly end, bool showEmpty, bool reportMd)
+static async Task<bool> WriteDistribution(ProjectDto project, bool showEmpty, bool reportMd,
+    DateOnly? start = null, DateOnly? end = null)
 {
     const string path = "distribution.md";
     try
     {
-        var report = QuarterDistributionExporter.Prepare(project, start, end, showEmpty: showEmpty);
+        var report = start.HasValue && end.HasValue
+            ? QuarterDistributionExporter.Prepare(project, start.Value, end.Value, showEmpty: showEmpty)
+            : QuarterDistributionExporter.Prepare(project, showEmpty: showEmpty);
         Console.WriteLine(report.ToConsole(
             boldTotal: !Console.IsOutputRedirected && Environment.GetEnvironmentVariable("TERM") != "dumb"));
         if (reportMd)

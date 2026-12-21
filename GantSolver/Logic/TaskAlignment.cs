@@ -69,6 +69,8 @@ public sealed class TaskAlignment
             throw new Exception("Root task cannot be null");
         }
 
+        project.ValidatePeriod();
+
         if (project.FactDate is not null && project.ProjectStart > project.FactDate)
         {
             throw new Exception("Fact date should be great or equal that project date");
