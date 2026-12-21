@@ -8,7 +8,6 @@ namespace GantPlan.Logic;
 internal sealed class SearchProgressState(double relativeImprovement)
 {
     private double? _objectiveAtProgress;
-    private double? _boundAtProgress;
     private TimeSpan _lastProgress;
 
     public double? Objective { get; private set; }
@@ -17,7 +16,7 @@ internal sealed class SearchProgressState(double relativeImprovement)
     public bool ObserveSolution(double objective, double bound, TimeSpan elapsed)
     {
         Objective = Math.Min(Objective ?? objective, objective);
-        ObserveBound(bound, elapsed);
+        ObserveBound(bound);
         if (_objectiveAtProgress is { } previous && !Improved(previous - objective, previous))
         {
             return false;
@@ -28,17 +27,7 @@ internal sealed class SearchProgressState(double relativeImprovement)
         return true;
     }
 
-    public void ObserveBound(double bound, TimeSpan elapsed)
-    {
-        Bound = Math.Max(Bound ?? bound, bound);
-        if (_boundAtProgress is { } previous && !Improved(bound - previous, previous))
-        {
-            return;
-        }
-
-        _boundAtProgress = bound;
-        _lastProgress = elapsed;
-    }
+    public void ObserveBound(double bound) => Bound = Math.Max(Bound ?? bound, bound);
 
     public bool IsStalled(TimeSpan elapsed, TimeSpan timeout) =>
         elapsed - _lastProgress >= timeout;
@@ -53,6 +42,7 @@ internal sealed class SolveProgress(
 {
     private static readonly TimeSpan HeartbeatPeriod = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan WatchdogPeriod = TimeSpan.FromSeconds(1);
+    private static readonly string[] NumberUnits = ["", "тыс", "млн", "млрд", "трлн"];
     private readonly object _gate = new();
     private readonly Stopwatch _clock = new();
     private readonly SearchProgressState _state = new(relativeImprovement);
@@ -96,7 +86,7 @@ internal sealed class SolveProgress(
     {
         lock (_gate)
         {
-            _state.ObserveBound(bound, _clock.Elapsed);
+            _state.ObserveBound(bound);
         }
     }
 
@@ -132,13 +122,25 @@ internal sealed class SolveProgress(
         if (_state.Objective is { } objective && _state.Bound is { } bound)
         {
             var difference = Math.Max(0, objective - bound);
-            var gap = objective == 0 ? difference.ToString("N0") : $"{100 * difference / Math.Abs(objective):F2}%";
-            output.WriteLine($"  {label} · цель {objective:N0}, нижняя граница {bound:N0}, разрыв {gap}, {elapsed.TotalSeconds:F1} с");
+            var gap = objective == 0 ? Compact(difference) : $"{100 * difference / Math.Abs(objective):F2}%";
+            output.WriteLine($"  {label} · цель {Compact(objective)}, нижняя граница {Compact(bound)}, разрыв {gap}, {elapsed.TotalSeconds:F1} с");
         }
         else
         {
-            var boundInfo = _state.Bound is { } current ? $", нижняя граница {current:N0}" : "";
+            var boundInfo = _state.Bound is { } current ? $", нижняя граница {Compact(current)}" : "";
             output.WriteLine($"  {label} · ожидаем первое допустимое решение{boundInfo}, {elapsed.TotalSeconds:F1} с");
         }
+    }
+
+    internal static string Compact(double value)
+    {
+        var index = 0;
+        while (Math.Abs(value) >= 1_000 && index < NumberUnits.Length - 1)
+        {
+            value /= 1_000;
+            index++;
+        }
+
+        return $"{value:F2} {NumberUnits[index]}".TrimEnd();
     }
 }

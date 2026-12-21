@@ -90,7 +90,7 @@ public sealed class Solver
 
     public TimeSpan? StopAfterNoProgress { get; init; }
 
-    // Доля улучшения цели или её нижней границы, достаточная для сброса таймера.
+    // Доля улучшения цели найденного решения, достаточная для сброса таймера.
     public double RelativeImprovementThreshold { get; init; } = 0.001;
 
     public bool StoppedForStagnation { get; private set; }
@@ -163,7 +163,7 @@ public sealed class Solver
 
         var solver = CreateCpSolver(maxSeconds);
 
-        Status = SolveStage(solver, "Поиск лучшего плана");
+        Status = SolveStage(solver, "Поиск лучшего плана", maxSeconds);
         WallTimeSeconds = solver.WallTime();
 
         var solved = Status is CpSolverStatus.Optimal or CpSolverStatus.Feasible;
@@ -183,14 +183,26 @@ public sealed class Solver
         return solved;
     }
 
-    private CpSolverStatus SolveStage(CpSolver solver, string stage)
+    private CpSolverStatus SolveStage(CpSolver solver, string stage, double? maxSeconds)
     {
         if (ProgressOutput is null && StopAfterNoProgress is null)
         {
             return solver.Solve(_model);
         }
 
-        ProgressOutput?.WriteLine($"{stage}…");
+        if (ProgressOutput is { } output)
+        {
+            if (maxSeconds is { } seconds)
+            {
+                var deadline = DateTimeOffset.Now.AddSeconds(seconds);
+                output.WriteLine($"{stage} · поиск до {deadline:dd.MM.yyyy HH:mm:ss zzz} по лимиту {seconds:0.##} с.");
+            }
+            else
+            {
+                output.WriteLine($"{stage} · общий лимит времени этапа не задан.");
+            }
+        }
+
         using var progress = new SolveProgress(solver, ProgressOutput, StopAfterNoProgress, RelativeImprovementThreshold);
         var status = progress.Run(_model);
         if (progress.StopRequested && status is CpSolverStatus.Feasible or CpSolverStatus.Unknown)
@@ -199,7 +211,7 @@ public sealed class Solver
             var result = status == CpSolverStatus.Feasible
                 ? "Используется лучшее найденное решение."
                 : "На этом этапе допустимое решение не найдено.";
-            ProgressOutput?.WriteLine($"  Поиск остановлен после {StopAfterNoProgress!.Value.TotalSeconds:G} с без значимого прогресса. {result}");
+            ProgressOutput?.WriteLine($"  Поиск остановлен после {StopAfterNoProgress!.Value.TotalSeconds:G} с без значимого улучшения решения. {result}");
         }
 
         return status;
@@ -281,7 +293,7 @@ public sealed class Solver
 
         var remaining = maxSeconds is null ? (double?)null : Math.Max(1, maxSeconds.Value - WallTimeSeconds);
         var solver = CreateCpSolver(remaining);
-        var status = SolveStage(solver, "Выбор между равноценными планами");
+        var status = SolveStage(solver, "Выбор между равноценными планами", remaining);
         WallTimeSeconds += solver.WallTime();
         TieBreakStatus = status;
 

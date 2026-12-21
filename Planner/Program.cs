@@ -13,8 +13,10 @@ using Planner.SourcePlans;
 //     not the same person who performed the dev step.
 
 const string showEmptyFlag = "--show-empty";
+const string stopOnStallFlag = "--stop-on-stall";
 var showEmpty = args.Contains(showEmptyFlag);
-var arguments = args.Where(arg => arg != showEmptyFlag).ToArray();
+var stopOnStall = args.Contains(stopOnStallFlag);
+var arguments = args.Where(arg => arg is not (showEmptyFlag or stopOnStallFlag)).ToArray();
 
 if (arguments.FirstOrDefault() == "--report")
 {
@@ -39,8 +41,7 @@ else
 var s = new Solver
 {
     ProgressOutput = Console.Out,
-    // Установите null, чтобы оставить только общий лимит времени.
-    StopAfterNoProgress = TimeSpan.FromMinutes(1)
+    StopAfterNoProgress = stopOnStall ? TimeSpan.FromMinutes(1) : null
 };
 // Лимит времени солвера в секундах - первым аргументом командной строки
 // (dotnet run -- 120), по умолчанию 30.

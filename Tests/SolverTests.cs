@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using GantPlan.Dtos;
 using GantPlan.Dtos.Enums;
 using GantPlan.Logic;
@@ -15,9 +17,10 @@ public sealed class SolverTests
         _solver = new Solver();
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public void SimpleOnTaskAndAssigneeTest(bool showProgress)
+    [TestCase(false, null)]
+    [TestCase(true, null)]
+    [TestCase(true, 30)]
+    public void SimpleOnTaskAndAssigneeTest(bool showProgress, int? maxSeconds)
     {
         using var output = new StringWriter();
         if (showProgress)
@@ -49,7 +52,9 @@ public sealed class SolverTests
             }
         };
         
-        var solved =  _solver.Solve(_project);
+        var beforeSolve = DateTimeOffset.Now;
+        var solved = _solver.Solve(_project, maxSeconds);
+        var afterSolve = DateTimeOffset.Now;
         Assert.IsTrue(solved);
 
         var expectedResource = _project.Resources.First().Name;
@@ -68,6 +73,20 @@ public sealed class SolverTests
                 .And.Contain("Поиск лучшего плана").And.Contain("Выбор между равноценными планами")
                 .And.Contain("Решение #1").And.Contain("нижняя граница").And.Contain("разрыв"));
             Assert.That(_solver.StoppedForStagnation, Is.False);
+
+            var deadlines = Regex.Matches(progress, @"поиск до (.*?) по лимиту");
+            if (maxSeconds is { } seconds)
+            {
+                Assert.That(deadlines, Has.Count.EqualTo(2));
+                var deadline = DateTimeOffset.ParseExact(deadlines[0].Groups[1].Value,
+                    "dd.MM.yyyy HH:mm:ss zzz", CultureInfo.InvariantCulture);
+                Assert.That(deadline, Is.InRange(beforeSolve.AddSeconds(seconds - 1), afterSolve.AddSeconds(seconds)));
+            }
+            else
+            {
+                Assert.That(deadlines, Is.Empty);
+                Assert.That(progress, Does.Contain("общий лимит времени этапа не задан"));
+            }
         }
     }
 
