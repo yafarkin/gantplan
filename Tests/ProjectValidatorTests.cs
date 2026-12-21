@@ -1,6 +1,7 @@
 using GantPlan.Dtos;
 using GantPlan.Dtos.Enums;
 using GantPlan.Logic;
+using Newtonsoft.Json;
 using static Tests.TaskTestData;
 
 namespace Tests;
@@ -291,7 +292,7 @@ public class ProjectValidatorTests
 
     // Цикл длиной 3 (2 -> 3 -> 4 -> 2), а не просто пара взаимных ссылок -
     // наивная проверка "A ссылается на B, и B ссылается на A" такой цикл не
-    // поймает, нужен честный обход графа (см. ProjectValidator.HasCycle).
+    // поймает, нужен честный обход графа (см. DependencyGraph.StrongComponents).
     [Test]
     public void CircularDependencyAcrossThreeTasksShouldFailValidationTest()
     {
@@ -325,9 +326,9 @@ public class ProjectValidatorTests
 
     // X зависит от ЦЕЛОЙ группы A (её id, не id листа), а лист A1 внутри неё
     // зависит от X - цикл X -> A1 -> X существует только на уровне листьев,
-    // и в PredecessorIds задачи X буквально написано "A", а не "A1". Если бы
+    // и в Links задачи X указана группа "A", а не "A1". Если бы
     // проверка циклов сравнивала id как есть, без разворачивания группы в
-    // листья (см. ProjectValidator.HasCycle -> treeIndex.ExpandToLeafIds),
+    // листья (см. PredecessorResolver.Build),
     // она бы этот цикл просто не увидела.
     [Test]
     public void CircularDependencyThroughGroupExpansionShouldFailValidationTest()
@@ -385,5 +386,52 @@ public class ProjectValidatorTests
 
         Assert.That(ex.Message, Does.Contain("Can't find resource for task 2"));
         Assert.That(ex.Message, Does.Contain("refers to unknown predecessor missing"));
+    }
+
+    private static List<string> ValidateLinks(TaskLimitDto first, TaskLimitDto second)
+    {
+        var index = TaskTreeIndex.Build(new TaskDto
+        {
+            Id = "root",
+            Children = [
+                new TaskDto { Id = "A", Tags = RequiredTags(), Limit = first },
+                new TaskDto { Id = "B", Tags = RequiredTags(), Limit = second }
+            ]
+        });
+        return ProjectValidator.Validate(index, DefaultWeights, [DevResource("one"), DevResource("two")]);
+    }
+
+    [TestCase(LinkType.FinishToStart)]
+    [TestCase(LinkType.FinishTogether)]
+    [TestCase(LinkType.FinishAfter)]
+    public void ValidatorAcceptsEachLinkTypeAndReportsUnknownTarget(LinkType type)
+    {
+        var valid = SimpleLimit() with { Links = [new("A", type)] };
+        Assert.That(ValidateLinks(SimpleLimit(), valid), Is.Empty);
+        var invalid = valid with { Links = [new("missing", type)] };
+        Assert.That(ValidateLinks(SimpleLimit(), invalid).Single(), Does.Contain("B").And.Contain("missing"));
+    }
+
+    [TestCase(LinkType.FinishTogether)]
+    [TestCase(LinkType.FinishAfter)]
+    public void ValidatorAllowsFinishCyclesButRejectsStrictEdgesFromOldJson(LinkType type)
+    {
+        var first = SimpleLimit() with { Links = [new("B", type)] };
+        var second = SimpleLimit() with { Links = [new("A", type)] };
+        Assert.That(ValidateLinks(first, second), Is.Empty);
+        var legacy = JsonConvert.DeserializeObject<TaskLimitDto>(
+            """{"Duration":1,"ResourceRole":"dev","PredecessorIds":["A"]}""")!;
+        Assert.That(ValidateLinks(first, legacy).Single(), Does.Contain("Circular dependency")
+            .And.Contain("A").And.Contain("B").And.Contain("FinishToStart"));
+    }
+
+    [Test]
+    public void ValidatorReportsInvalidTypeAndSelfReferenceTogether()
+    {
+        var first = SimpleLimit() with { Links = [new("A", LinkType.FinishTogether), new("B", (LinkType)99)] };
+        var errors = ValidateLinks(first, SimpleLimit());
+        Assert.That(errors, Has.Count.EqualTo(2));
+        Assert.That(errors, Has.Some.Contains("itself"));
+        Assert.That(errors, Has.Some.Contains("99"));
     }
 }

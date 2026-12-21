@@ -55,13 +55,18 @@ static async Task<int> RunSolver(SolveOptions options)
                           "больший лимит - первым аргументом: dotnet run -- 120");
     }
 
+    foreach (var warning in s.Warnings)
+    {
+        Console.WriteLine($"  ! {warning}");
+    }
+
     if (!solved)
     {
         if (!s.StoppedForStagnation)
         {
             Console.WriteLine(s.Status == CpSolverStatus.Infeasible
                 ? "  Ограничения противоречат друг другу: проверьте DueDate/StartAfter, AvailFrom/AvailTo, " +
-                  "зависимости и уже начатые задачи (их старт и исполнитель зафиксированы)."
+                  "зависимости по старту и финишу, уже начатые задачи (их старт и исполнитель зафиксированы)."
                 : "  За лимит времени не найдено ни одного плана - увеличьте лимит или упростите модель.");
         }
 
@@ -73,11 +78,6 @@ static async Task<int> RunSolver(SolveOptions options)
         // "не решилось" от "всё нормально", а не только читать текст в консоли.
         Console.WriteLine("Sorry, I couldn't solve this project");
         return 1;
-    }
-
-    foreach (var warning in s.Warnings)
-    {
-        Console.WriteLine($"  ! {warning}");
     }
 
     // Закрытие задач подтверждается только вручную (запись Completed в Fact) -

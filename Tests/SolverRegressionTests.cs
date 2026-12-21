@@ -20,7 +20,7 @@ public sealed class SolverRegressionTests
         Limit = new TaskLimitDto
         {
             Duration = days, ResourceName = person, ResourceRole = person is null ? "dev" : null,
-            PredecessorIds = predecessors
+            Links = predecessors.Select(id => new TaskLinkDto(id, LinkType.FinishToStart)).ToArray()
         }
     };
 

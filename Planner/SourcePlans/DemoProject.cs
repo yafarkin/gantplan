@@ -119,7 +119,10 @@ public static class DemoProject
                                 {
                                     ResourceRole = "qa",
                                     Duration = 2,
-                                    PredecessorIds = ["1.0.1.10", "1.0.2.10"]
+                                    Links = [
+                                        new("1.0.1.10", LinkType.FinishToStart),
+                                        new("1.0.2.10", LinkType.FinishToStart)
+                                    ]
                                 },
                                 Plan = new TaskPlanDto
                                 {
@@ -306,12 +309,18 @@ public static class DemoProject
                             {
                                 Id = "1.1.3.10",
                                 Name = "BF-1. Testing",
+                                JiraKey = "DEMO-103",
                                 Limit = new TaskLimitDto
                                 {
                                     ResourceRole = "qa",
                                     ResourceName = "qa 1",
                                     TShirt = TShirtType.M,
-                                    PredecessorIds = ["1.1.1.10", "1.1.2.10"]
+                                    // QA можно начать параллельно. Если тестировщик занят,
+                                    // разработчики могут закончить раньше и взять другую работу.
+                                    Links = [
+                                        new("1.1.1.10", LinkType.FinishAfter),
+                                        new("1.1.2.10", LinkType.FinishAfter)
+                                    ]
                                 }
                             }
                         ]
@@ -339,11 +348,13 @@ public static class DemoProject
                             {
                                 Id = "1.2.3.10",
                                 Name = "BF-2. Testing",
+                                JiraKey = "DEMO-203",
                                 Limit = new TaskLimitDto
                                 {
                                     ResourceRole = "qa",
-                                    TShirt = TShirtType.M,
-                                    PredecessorIds = ["1.2.1.10"]
+                                    TShirt = TShirtType.S,
+                                    // Общий день сдачи. QA короче и стартует позже разработки.
+                                    Links = [new("1.2.1.10", LinkType.FinishTogether)]
                                 }
                             }
                         ]
@@ -374,7 +385,8 @@ public static class DemoProject
                                 {
                                     ResourceRole = "qa",
                                     TShirt = TShirtType.M,
-                                    PredecessorIds = ["1.3.2.10"]
+                                    // Тестирование начинается после окончания разработки.
+                                    Links = [new("1.3.2.10", LinkType.FinishToStart)]
                                 }
                             }
                         ]
@@ -416,7 +428,10 @@ public static class DemoProject
                                 {
                                     ResourceRole = "qa",
                                     TShirt = TShirtType.S,
-                                    PredecessorIds = ["1.4.1.10", "1.4.2.10"]
+                                    Links = [
+                                        new("1.4.1.10", LinkType.FinishToStart),
+                                        new("1.4.2.10", LinkType.FinishToStart)
+                                    ]
                                 }
                             }
                         ]

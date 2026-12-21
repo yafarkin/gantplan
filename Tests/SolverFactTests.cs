@@ -35,7 +35,7 @@ public sealed class SolverFactTests
                 {
                     Id = "3",
                     Name = "long - after short",
-                    Limit = new TaskLimitDto { Duration = 20, ResourceRole = "dev", PredecessorIds = ["2"] }
+                    Limit = new TaskLimitDto { Duration = 20, ResourceRole = "dev", Links = [new("2", LinkType.FinishToStart)] }
                 }
             ]
         },

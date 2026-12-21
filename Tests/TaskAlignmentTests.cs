@@ -91,7 +91,7 @@ public class TaskAlignmentTests
         var taskAlignment = new TaskAlignment();
         taskAlignment.Alignment(project, DefaultWeights);
 
-        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.PredecessorIds;
+        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.Links.Select(link => link.Id);
 
         Assert.That(resolved, Is.EquivalentTo(new[] { "A1", "A2" }));
     }
@@ -131,7 +131,7 @@ public class TaskAlignmentTests
         var taskAlignment = new TaskAlignment();
         taskAlignment.Alignment(project, DefaultWeights);
 
-        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.PredecessorIds;
+        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.Links.Select(link => link.Id);
 
         Assert.That(resolved, Is.EquivalentTo(new[] { "A1" }));
     }
@@ -141,7 +141,7 @@ public class TaskAlignmentTests
     // но до сих пор тестами было покрыто только Disabled; надо убедиться,
     // что настоящая "пауза" (запись факта, а не булевый флаг) работает
     // точно так же - и исключается из решения, и вырезается из чужих
-    // PredecessorIds при разворачивании зависимости от группы.
+    // Links при разворачивании зависимости от группы.
     [Test]
     public void DependencyOnGroupShouldExcludePausedLeavesTest()
     {
@@ -190,9 +190,9 @@ public class TaskAlignmentTests
         Assert.That(taskAlignment.FlattenTasksToSolve.ContainsKey("A2"), Is.False);
         Assert.That(taskAlignment.FlattenTasksToSolve.ContainsKey("A1"), Is.True);
 
-        // ...и должна быть вырезана из PredecessorIds задачи, зависящей от
+        // ...и должна быть вырезана из Links задачи, зависящей от
         // ВСЕЙ группы A, как и Disabled-лист в тесте выше.
-        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.PredecessorIds;
+        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.Links.Select(link => link.Id);
         Assert.That(resolved, Is.EquivalentTo(new[] { "A1" }));
     }
 
@@ -231,7 +231,7 @@ public class TaskAlignmentTests
         var taskAlignment = new TaskAlignment();
         taskAlignment.Alignment(project, DefaultWeights);
 
-        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.PredecessorIds;
+        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.Links.Select(link => link.Id);
 
         Assert.That(resolved, Is.EquivalentTo(new[] { "Y", "A1" }));
     }
@@ -282,7 +282,7 @@ public class TaskAlignmentTests
         var taskAlignment = new TaskAlignment();
         taskAlignment.Alignment(project, DefaultWeights);
 
-        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.PredecessorIds;
+        var resolved = taskAlignment.FlattenTasksCopy["X"].Limit!.Links.Select(link => link.Id);
 
         Assert.That(resolved, Is.EquivalentTo(new[] { "A1", "A2" }));
     }

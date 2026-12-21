@@ -22,7 +22,7 @@ public sealed class Solver
     // сильнее штраф за поздний старт (см. CreateStartEndVarsAndPriorityObjectives),
     // поэтому солвер стремится начинать такие задачи как можно раньше.
     // Приоритет - сильное пожелание, а не жёсткий порядок: жёсткий порядок
-    // задаётся через PredecessorIds.
+    // задаётся через Links.
     private const long PriorityMultiplier = 333;
     private const long Priority4 = PriorityMultiplier;
     private const long Priority3 = Priority4 * PriorityMultiplier;
@@ -66,7 +66,7 @@ public sealed class Solver
     // его нет).
     public CpSolverStatus Status { get; private set; }
 
-    // Статус второго этапа - выбора между равноценными планами (см.
+    // Статус последнего этапа выбора между равноценными планами (см.
     // SolveTieBreak); null, если этап не запускался (первый этап не
     // доказал оптимум или не нашёл план).
     public CpSolverStatus? TieBreakStatus { get; private set; }
@@ -80,8 +80,7 @@ public sealed class Solver
     // автоматически (см. CalcHorizon).
     public int Horizon { get; private set; }
 
-    // Предупреждения о том, что в план заложить не удалось (например,
-    // недостижимый DueDate) - решение при этом найдено.
+    // Предупреждения о данных и ограничениях, в том числе при Infeasible.
     public IReadOnlyList<string> Warnings => [.._warnings];
 
     // Задачи, которые по плану уже должны были закончиться, но их закрытие
@@ -153,7 +152,7 @@ public sealed class Solver
         _facts.PrepareFixedTasks();
 
         Horizon = CalcHorizon();
-        _greedyPlan = GreedyPlanner.Build(_context);
+        _greedyPlan = GreedyPlanner.Build(_context, Horizon);
         _model = new CpModel();
         PrepareSolverConstraints();
         AddGreedyHints();
@@ -188,6 +187,18 @@ public sealed class Solver
             }
 
             PostFillAfterSolve(solver);
+        }
+        else if (Status == CpSolverStatus.Infeasible)
+        {
+            foreach (var group in alignment.Dependencies.Groups.Where(g => g.Length > 1))
+            {
+                _warnings.Add($"Проверьте общий финиш задач {string.Join(", ", group)}. Нужны разные исполнители и общий рабочий день.");
+            }
+
+            foreach (var (task, reference) in alignment.Dependencies.FinishAfter)
+            {
+                _warnings.Add($"Проверьте FinishAfter. Задача {task} должна закончиться не раньше {reference}.");
+            }
         }
 
         return solved;
@@ -247,36 +258,33 @@ public sealed class Solver
         return solver;
     }
 
-    // Второй этап. Планов с одной и той же оптимальной целью обычно
+    // Уточнение решения. Планов с одной и той же оптимальной целью обычно
     // несколько (например, две одинаковые задачи одного исполнителя можно
     // поставить в любом порядке), и солвер выбирает между ними как
     // получится - после мелкой правки входных данных план "прыгает".
-    // Здесь цель первого этапа фиксируется на найденном оптимуме, и среди
-    // таких планов выбирается однозначный: раньше стартуют задачи, которые
-    // раньше идут в дереве, а при прочих равных берётся исполнитель, который
-    // раньше в списке Resources. Отдельный этап, а не слагаемое в общей
-    // цели: иначе пришлось бы домножать и без того большие веса
-    // приоритетов, и коэффициенты переполнили бы long.
+    // Сохраняем оптимум первого этапа. Для FinishAfter уточняем даты
+    // окончаний. Затем предпочитаем более ранние старты по порядку в дереве
+    // и исполнителей по порядку в Resources. Отдельные этапы позволяют
+    // не домножать большие веса приоритетов и избежать переполнения long.
     // Возвращает солвер, из которого брать итоговое решение.
     private CpSolver SolveTieBreak(CpSolver firstStage, LinearExpr objective, int? maxSeconds)
     {
         // Сохраняем целочисленный оптимум без потерь при преобразовании в double.
         _model.Add(objective == firstStage.Value(objective));
 
-        // Подсказка - решение первого этапа: оно заведомо допустимо.
-        _model.ClearHints();
-        foreach (var (key, start) in _starts)
+        var best = firstStage;
+        var links = _context.Alignment.Dependencies.FinishAfter;
+        if (links.Count > 0)
         {
-            // CP-SAT переиспользует одну константу для одинаковых стартов.
-            if (!_context.FixedTasks.ContainsKey(key))
-            {
-                _model.AddHint(start, firstStage.Value(start));
-            }
-        }
-
-        foreach (var use in _personUses.Values)
-        {
-            _model.AddHint(use, firstStage.BooleanValue(use));
+            // Среди планов с той же основной целью сначала бережём ранний
+            // финиш исходных задач. Иначе можно уменьшить разрыв простой
+            // задержкой разработки. Сумма разрывов ограничена links.Count * Horizon.
+            var sourceEnds = LinearExpr.Sum(links.Select(l => _ends[l.Reference]));
+            var gaps = LinearExpr.Sum(links.Select(l => _ends[l.Task] - _ends[l.Reference]));
+            var finishObjective = sourceEnds * ((long)links.Count * Horizon + 1) + gaps;
+            best = Refine(best, finishObjective, "Согласование дат окончания", maxSeconds);
+            if (TieBreakStatus != CpSolverStatus.Optimal) return best;
+            _model.Add(finishObjective == best.Value(finishObjective));
         }
 
         var tasks = _context.Alignment.FlattenTasksToSolve.Keys.ToList();
@@ -304,18 +312,41 @@ public sealed class Solver
             tasks.Select(t => _starts[t]),
             tasks.Select(t => taskWeight[t]));
 
-        _model.Minimize(startTerm * resourceTermMax + resourceTerm);
+        return Refine(best, startTerm * resourceTermMax + resourceTerm, "Выбор между равноценными планами", maxSeconds);
+    }
 
-        var remaining = maxSeconds is null ? (double?)null : Math.Max(1, maxSeconds.Value - WallTimeSeconds);
+    private CpSolver Refine(CpSolver previous, LinearExpr objective, string stage, int? maxSeconds)
+    {
+        _model.ClearHints();
+        foreach (var (key, start) in _starts)
+        {
+            // CP-SAT переиспользует одну константу для одинаковых стартов.
+            if (!_context.FixedTasks.ContainsKey(key))
+            {
+                _model.AddHint(start, previous.Value(start));
+            }
+
+            _model.AddHint(_ends[key], previous.Value(_ends[key]));
+        }
+
+        foreach (var use in _personUses.Values)
+        {
+            _model.AddHint(use, previous.BooleanValue(use));
+        }
+
+        _model.Minimize(objective);
+        var remaining = maxSeconds is null ? (double?)null : Math.Max(0, maxSeconds.Value - WallTimeSeconds);
         var solver = CreateCpSolver(remaining);
-        var status = SolveStage(solver, "Выбор между равноценными планами", remaining);
+        var status = SolveStage(solver, stage, remaining);
         WallTimeSeconds += solver.WallTime();
         TieBreakStatus = status;
 
-        return status is CpSolverStatus.Optimal or CpSolverStatus.Feasible ? solver : firstStage;
+        // Если время вышло, найденный вариант может уступать предыдущему.
+        return status is CpSolverStatus.Optimal or CpSolverStatus.Feasible
+               && solver.Value(objective) <= previous.Value(objective) ? solver : previous;
     }
 
-    // Жадный план может нарушать DueDate или отдать задачу быстрому
+    // Жадный план может отдать задачу быстрому
     // исполнителю, которого выгоднее освободить для приоритетной задачи.
     // Его срок не ограничивает ни допустимые планы, ни оптимум.
     //
@@ -324,10 +355,18 @@ public sealed class Solver
     // DueDate/AvailTo. После последней границы старта и конца фиксированных
     // работ в каждый общий рабочий день продвигается хотя бы одна задача:
     // первая из оставшихся по зависимостям и очередям исполнителей.
-    // Значит, хватит суммы самых длинных оценок в таких днях.
+    // Для группы с общим финишем берём максимум длительностей её участников
+    // в общих рабочих днях. К концу такого окна каждый участник на своём
+    // ресурсе может закончить, старт определится отсчётом назад. Сумма
+    // оценок всех задач остаётся верхней границей и для таких групп.
     private int CalcHorizon()
     {
         var day = (_context.FactOffset ?? -1) + 1;
+        foreach (var finish in _context.Alignment.Dependencies.EarliestFinish.Values)
+        {
+            day = Math.Max(day, _context.Offset(finish) + 1);
+        }
+
         var calendars = new HashSet<CalendarLogic>();
         long remaining = 0;
         foreach (var (key, task) in _context.Alignment.FlattenTasksToSolve)
@@ -468,6 +507,16 @@ public sealed class Solver
             }
 
             _facts.AddAutoFacts(task, start, end, duration, resource, isStarted: fixedTask is not null);
+        }
+
+        foreach (var (task, closed, date) in _context.Alignment.Dependencies.ClosedTogether)
+        {
+            var finish = _context.Alignment.OriginalTasks[task].Plan!.PlannedFinish;
+            if (finish != date)
+            {
+                _warnings.Add($"FinishTogether: задача {closed} закрыта {date:dd.MM.yyyy}, " +
+                              $"окончание {task} запланировано на {finish:dd.MM.yyyy}.");
+            }
         }
 
         _facts.FillFinishedTasksPlan();
@@ -685,6 +734,26 @@ public sealed class Solver
     // также должна укладываться в DueDate/StartAfter, если они заданы.
     private void CreateDependencyBetweenTasks()
     {
+        // Связи по окончанию действуют и для задач с фиксированным стартом.
+        var dependencies = _context.Alignment.Dependencies;
+        foreach (var group in dependencies.Groups)
+        {
+            foreach (var id in group.Skip(1))
+            {
+                _model.Add(_ends[id] == _ends[group[0]]);
+            }
+        }
+
+        foreach (var (task, reference) in dependencies.FinishAfter)
+        {
+            _model.Add(_ends[task] >= _ends[reference]);
+        }
+
+        foreach (var (task, finish) in dependencies.EarliestFinish)
+        {
+            _model.Add(_ends[task] >= _context.Offset(finish) + 1);
+        }
+
         foreach (var (taskKey, task) in _context.Alignment.FlattenTasksToSolve)
         {
             // Старт уже начатой задачи - константа из факта (см.
@@ -693,9 +762,9 @@ public sealed class Solver
             // по-прежнему действует - он ограничивает конец.
             var fixedTask = _context.FixedTasks.GetValueOrDefault(taskKey);
 
-            if (task.Limit!.DueDate is { } dueDate)
+            if (_context.DueEnd(task, _warnings) is { } dueEnd)
             {
-                AddDueDate(taskKey, task, dueDate, fixedTask);
+                _model.Add(_ends[taskKey] <= dueEnd);
             }
 
             if (fixedTask is not null)
@@ -703,12 +772,9 @@ public sealed class Solver
                 continue;
             }
 
-            foreach (var predecessorId in task.Limit.PredecessorIds)
+            foreach (var predecessorId in dependencies.StartPredecessors(taskKey))
             {
-                // PredecessorResolver уже вырезал из PredecessorIds всех
-                // Disabled/Paused/Finished предшественников (см.
-                // TaskAlignment/PredecessorResolver.cs) - у любого id,
-                // дошедшего сюда, гарантированно есть start/end в модели.
+                // В графе остаются только предшественники с переменными в модели.
                 Debug.Assert(!_context.Alignment.FlattenTasksCopy[predecessorId].CanSkipTask,
                     $"Predecessor {predecessorId} should have been filtered out by PredecessorResolver");
 
@@ -721,39 +787,6 @@ public sealed class Solver
                 _model.Add(_starts[taskKey] >= minStart);
             }
         }
-    }
-
-    // DueDate, который уже заведомо не выполнить, не делает весь план
-    // невыполнимым - ограничение пропускается с предупреждением. Так бывает,
-    // если задача уже в работе и её остаток не успевает к сроку, или если
-    // срок раньше дня, до которого незакрытая задача в любом случае тянется
-    // (см. PlanningContext.CalcTaskEnd).
-    // DueDate - последний допустимый день включительно (как и AvailTo): end
-    // - день, следующий за последним днём задачи, поэтому end <= DueDate + 1.
-    private void AddDueDate(string taskKey, TaskDto task, DateOnly dueDate, FixedTask? fixedTask)
-    {
-        var endLimit = _context.Offset(dueDate) + 1;
-
-        int? earliestEnd = null;
-        if (fixedTask is not null)
-        {
-            earliestEnd = _context.CalcTaskEnd(fixedTask.Resource, fixedTask.Start, fixedTask.Duration);
-        }
-        else if (_context.FactOffset is { } factOffset)
-        {
-            earliestEnd = _context.FindResourcesForTask(task)
-                .Select(r => _context.Calendars[r.Name].CalcEndOffset(factOffset + 1, 1))
-                .Min();
-        }
-
-        if (earliestEnd > endLimit)
-        {
-            _warnings.Add($"Задача {taskKey}: DueDate {dueDate:dd.MM.yyyy} уже не достижим " +
-                                 $"(закончится не раньше {_context.ToDate(earliestEnd.Value - 1):dd.MM.yyyy}) - ограничение пропущено");
-            return;
-        }
-
-        _model.Add(_ends[taskKey] <= endLimit);
     }
 
     // Создаёт по паре переменных start/end (в днях от ProjectStart, в

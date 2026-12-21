@@ -120,7 +120,7 @@ public sealed class SolverTests
                         {
                             TShirt = TShirtType.S,
                             ResourceName = "john",
-                            PredecessorIds = ["2"]
+                            Links = [new("2", LinkType.FinishToStart)]
                         }
                     },
                     new TaskDto
@@ -141,7 +141,7 @@ public sealed class SolverTests
                         {
                             TShirt = TShirtType.XS,
                             ResourceRole = "dev",
-                            PredecessorIds = ["4"]
+                            Links = [new("4", LinkType.FinishToStart)]
                         }
                     }
                 ]
@@ -375,7 +375,7 @@ public sealed class SolverTests
                 {
                     Duration = 30,
                     ResourceRole = "dev",
-                    PredecessorIds = i == 0 ? [] : [$"t{i - 1}"]
+                    Links = i == 0 ? [] : [new($"t{i - 1}", LinkType.FinishToStart)]
                 }
             })
             .ToList();

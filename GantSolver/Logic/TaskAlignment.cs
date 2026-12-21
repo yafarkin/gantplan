@@ -14,6 +14,7 @@ namespace GantPlan.Logic;
 //                             зависимости от всех её листьев.
 public sealed class TaskAlignment
 {
+    internal DependencyGraph Dependencies { get; private set; } = new();
     public readonly Dictionary<string, TaskDto> OriginalTasks = new();
     public readonly Dictionary<string, TaskDto> FlattenTasksCopy = new();
     public readonly Dictionary<string, TaskDto> FlattenTasksToSolve = new();
@@ -30,7 +31,7 @@ public sealed class TaskAlignment
 
         TaskAttributeInheritance.Apply(project.RootTask);
 
-        var errors = ProjectValidator.Validate(treeIndex, weights, project.Resources);
+        var errors = ProjectValidator.Validate(treeIndex, weights, project.Resources, out var dependencies);
         if (errors.Count > 0)
         {
             throw new Exception(string.Join("\n", errors));
@@ -46,7 +47,8 @@ public sealed class TaskAlignment
             FlattenTasksCopy.Add(id, task);
         }
 
-        PredecessorResolver.Resolve(treeIndex, FlattenTasksCopy);
+        Dependencies = dependencies;
+        Dependencies.Apply(FlattenTasksCopy);
 
         foreach (var (id, task) in FlattenTasksCopy)
         {

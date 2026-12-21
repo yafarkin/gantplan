@@ -130,9 +130,9 @@ public sealed class SolverCalendarTests
                 Tags = new Dictionary<string, string> { [TaskTagKeys.IsOkr] = "false" },
                 Children = [
                     new TaskDto { Id = "a", Name = "a", Limit = new TaskLimitDto { Duration = 2, ResourceRole = "dev" } },
-                    new TaskDto { Id = "b", Name = "b", Limit = new TaskLimitDto { Duration = 3, ResourceRole = "dev", PredecessorIds = ["a"] } },
-                    new TaskDto { Id = "c", Name = "c", Limit = new TaskLimitDto { Duration = 1, ResourceRole = "dev", PredecessorIds = ["b"] } },
-                    new TaskDto { Id = "d", Name = "d", Limit = new TaskLimitDto { Duration = 4, ResourceRole = "dev", PredecessorIds = ["c"] } }
+                    new TaskDto { Id = "b", Name = "b", Limit = new TaskLimitDto { Duration = 3, ResourceRole = "dev", Links = [new("a", LinkType.FinishToStart)] } },
+                    new TaskDto { Id = "c", Name = "c", Limit = new TaskLimitDto { Duration = 1, ResourceRole = "dev", Links = [new("b", LinkType.FinishToStart)] } },
+                    new TaskDto { Id = "d", Name = "d", Limit = new TaskLimitDto { Duration = 4, ResourceRole = "dev", Links = [new("c", LinkType.FinishToStart)] } }
                 ]
             },
             Resources = [new ResourceDto { Role = "dev", Name = "john" }]

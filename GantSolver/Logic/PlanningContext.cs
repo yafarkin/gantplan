@@ -85,6 +85,42 @@ internal sealed class PlanningContext
         return end;
     }
 
+    // DueDate, который уже заведомо не выполнить, не делает весь план
+    // невыполнимым - ограничение пропускается с предупреждением. Так бывает,
+    // если задача уже в работе и её остаток не успевает к сроку, или если
+    // срок раньше дня, до которого незакрытая задача в любом случае тянется
+    // (см. PlanningContext.CalcTaskEnd).
+    // DueDate - последний допустимый день включительно (как и AvailTo): end
+    // - день, следующий за последним днём задачи, поэтому end <= DueDate + 1.
+    public int? DueEnd(TaskDto task, List<string>? warnings = null)
+    {
+        if (task.Limit!.DueDate is not { } dueDate) return null;
+
+        var fixedTask = FixedTasks.GetValueOrDefault(task.Id);
+        var endLimit = Offset(dueDate) + 1;
+
+        int? earliestEnd = null;
+        if (fixedTask is not null)
+        {
+            earliestEnd = CalcTaskEnd(fixedTask.Resource, fixedTask.Start, fixedTask.Duration);
+        }
+        else if (FactOffset is { } factOffset)
+        {
+            earliestEnd = FindResourcesForTask(task)
+                .Select(r => Calendars[r.Name].CalcEndOffset(factOffset + 1, 1))
+                .Min();
+        }
+
+        if (earliestEnd > endLimit)
+        {
+            warnings?.Add($"Задача {task.Id}: DueDate {dueDate:dd.MM.yyyy} уже не достижим " +
+                          $"(закончится не раньше {ToDate(earliestEnd.Value - 1):dd.MM.yyyy}) - ограничение пропущено");
+            return null;
+        }
+
+        return endLimit;
+    }
+
     // Самый ранний допустимый старт ещё не начатой задачи без учёта
     // предшественников и занятости исполнителя: StartAfter.
     public int CalcMinStart(TaskDto task)

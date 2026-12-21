@@ -43,11 +43,36 @@ public sealed record TaskLimitDto
     [JsonConverter(typeof(StringEnumConverter))]
     public TShirtType? TShirt { get; init; }
 
+    private ICollection<string> _predecessorIds = [];
+
     /// <summary>
-    /// (Optional) List of keys for tasks that must finish before this one can start.
+    /// Список предшественников из старого формата плана.
+    /// Для новых связей используйте <see cref="Links"/> и <see cref="LinkType.FinishToStart"/>.
     /// </summary>
-    public ICollection<string> PredecessorIds { get; set; } = [];
-    
+    [Obsolete("Use Links with LinkType.FinishToStart instead.")]
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public ICollection<string> PredecessorIds
+    {
+        get => _predecessorIds;
+        set => _predecessorIds = value;
+    }
+
+    // Newtonsoft.Json сохраняет старое поле только для планов, где оно заполнено.
+    public bool ShouldSerializePredecessorIds() => _predecessorIds.Count > 0;
+
+    /// <summary>Связи с задачами и группами по их идентификаторам.</summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public ICollection<TaskLinkDto> Links { get; set; } = [];
+
+    internal IEnumerable<TaskLinkDto> AllLinks =>
+        _predecessorIds.Select(id => new TaskLinkDto(id, LinkType.FinishToStart)).Concat(Links);
+
+    internal void SetResolvedLinks(ICollection<TaskLinkDto> links)
+    {
+        _predecessorIds = [];
+        Links = links;
+    }
+
     /// <summary>
     /// (Optional) Due date for task - the last day the task may still be worked on (inclusive).
     /// </summary>

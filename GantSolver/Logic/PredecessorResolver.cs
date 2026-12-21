@@ -2,34 +2,53 @@ using GantPlan.Dtos;
 
 namespace GantPlan.Logic;
 
-// Разворачивает PredecessorIds листовых копий: id группы задач превращается
-// в id всех её листьев (см. TaskTreeIndex.ExpandToLeafIds), а предшественники,
-// которые не будут решаться, не имеют переменных в модели. Для закрытых
-// листьев сохраняем границу старта на копии задачи, в том числе при смене ресурса.
+// Связи разворачиваются один раз на уровне листьев. В модель и жадный
+// план попадают одни и те же ссылки, а исходные группы в JSON сохраняются.
 public static class PredecessorResolver
 {
     public static void Resolve(TaskTreeIndex treeIndex, IReadOnlyDictionary<string, TaskDto> leafTasksCopy)
     {
-        foreach (var task in leafTasksCopy.Values)
-        {
-            var expandedIds = treeIndex.ExpandToLeafIds(task.Limit!.PredecessorIds);
+        var errors = new List<string>();
+        var graph = Build(treeIndex, errors);
+        if (errors.Count != 0) throw new Exception(string.Join("\n", errors));
+        graph.Apply(leafTasksCopy);
+    }
 
-            var resolvedIds = new List<string>();
-            foreach (var leafId in expandedIds)
+    internal static DependencyGraph Build(TaskTreeIndex tree, List<string> errors)
+    {
+        var graph = new DependencyGraph();
+        foreach (var task in tree.Leaves.Values)
+        {
+            if (task.Limit is not { } limit) continue;
+
+            foreach (var link in limit.AllLinks)
             {
-                var predecessor = leafTasksCopy[leafId];
-                if (!predecessor.CanSkipTask)
+                if (link is null || string.IsNullOrWhiteSpace(link.Id) || !tree.Contains(link.Id))
                 {
-                    resolvedIds.Add(leafId);
+                    errors.Add($"Task {task.Id} refers to unknown predecessor {link?.Id}");
+                    continue;
                 }
-                else if (!predecessor.Disabled && predecessor.Fact?.FinishDate is { } finish
-                         && (task.Limit.StartAfter is null || task.Limit.StartAfter <= finish))
+
+                if (!Enum.IsDefined(link.Type))
                 {
-                    task.Limit.StartAfter = finish.AddDays(1);
+                    errors.Add($"Task {task.Id} has invalid link type {link.Type} for {link.Id}");
+                    continue;
+                }
+
+                foreach (var id in tree.ExpandToLeafIds([link.Id]))
+                {
+                    if (id == task.Id)
+                    {
+                        errors.Add($"Circular dependency: task {id} refers to itself via {link.Id}");
+                        continue;
+                    }
+
+                    graph.Add(task, tree.Leaves[id], link.Type);
                 }
             }
-
-            task.Limit.PredecessorIds = resolvedIds.ToArray();
         }
+
+        graph.BuildGroups(tree.Leaves.Values, errors);
+        return graph;
     }
 }

@@ -18,7 +18,7 @@ internal static class TaskTestData
     {
         TShirt = TShirtType.S,
         ResourceRole = "dev",
-        PredecessorIds = predecessorIds
+        Links = predecessorIds.Select(id => new TaskLinkDto(id, LinkType.FinishToStart)).ToArray()
     };
 
     // Обязательный тег (RequiredTaskTags), выставленный на корне - дальше

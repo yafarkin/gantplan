@@ -7,7 +7,7 @@ namespace GantPlan.Logic;
 // строя ни одной копии задачи: наличие Limit у листьев, известность
 // приоритета, разрешимость исполнителя (только для задач, которые пойдут в
 // решение - у отключённых/завершённых он не нужен), существование id
-// предшественников и отсутствие циклов между ними. В отличие от старого
+// предшественников и отсутствие противоречивых связей. В отличие от старого
 // кода, который падал на первой же найденной проблеме, здесь все проблемы
 // собираются в один список - чтобы не чинить входные данные по одной ошибке
 // за прогон.
@@ -16,14 +16,25 @@ public static class ProjectValidator
     public static List<string> Validate(
         TaskTreeIndex treeIndex,
         IReadOnlyDictionary<int, long> weights,
-        IEnumerable<ResourceDto> resources)
+        IEnumerable<ResourceDto> resources) => Validate(treeIndex, weights, resources, out _);
+
+    internal static List<string> Validate(
+        TaskTreeIndex treeIndex,
+        IReadOnlyDictionary<int, long> weights,
+        IEnumerable<ResourceDto> resources,
+        out DependencyGraph dependencies)
     {
         var errors = new List<string>();
         var resourceList = resources as IReadOnlyCollection<ResourceDto> ?? resources.ToList();
 
+        foreach (var group in treeIndex.AllTasks.Values.Where(t => t.HasChild && t.Limit?.Links.Count > 0))
+        {
+            errors.Add($"Group {group.Id} cannot declare Links. Set Links on a leaf task");
+        }
+
         foreach (var task in treeIndex.Leaves.Values)
         {
-            ValidateLeaf(task, weights, resourceList, treeIndex, errors);
+            ValidateLeaf(task, weights, resourceList, errors);
         }
 
         if (treeIndex.Leaves.Values.All(t => t.CanSkipTask))
@@ -31,7 +42,7 @@ public static class ProjectValidator
             errors.Add("No tasks found");
         }
 
-        ValidateNoCycles(treeIndex, errors);
+        dependencies = PredecessorResolver.Build(treeIndex, errors);
         ValidateResourceCalendars(resourceList, errors);
 
         return errors;
@@ -97,7 +108,6 @@ public static class ProjectValidator
         TaskDto task,
         IReadOnlyDictionary<int, long> weights,
         IReadOnlyCollection<ResourceDto> resources,
-        TaskTreeIndex treeIndex,
         List<string> errors)
     {
         if (task.Limit is null)
@@ -152,78 +162,5 @@ public static class ProjectValidator
         {
             errors.Add($"Task {task.Id} has StartAfter {task.Limit.StartAfter:yyyy-MM-dd} later than DueDate {task.Limit.DueDate:yyyy-MM-dd}");
         }
-
-        foreach (var predecessorId in task.Limit.PredecessorIds)
-        {
-            if (!treeIndex.Contains(predecessorId))
-            {
-                errors.Add($"Task {task.Id} refers to unknown predecessor {predecessorId}");
-            }
-        }
-    }
-
-    // Разворачивает PredecessorIds всех листьев в рёбра leaf -> leaf через
-    // TaskTreeIndex (группа разворачивается в свои листья точно так же, как
-    // при последующем построении модели) и ищет цикл обычным DFS с
-    // трёхцветной покраской вершин.
-    private static void ValidateNoCycles(TaskTreeIndex treeIndex, List<string> errors)
-    {
-        var visited = new HashSet<string>();
-
-        foreach (var leafId in treeIndex.Leaves.Keys)
-        {
-            var path = new List<string>();
-            if (HasCycle(leafId, treeIndex, visited, new HashSet<string>(), path))
-            {
-                errors.Add($"Circular dependency: {string.Join(" -> ", path)}");
-                return;
-            }
-        }
-    }
-
-    private static bool HasCycle(
-        string id,
-        TaskTreeIndex treeIndex,
-        HashSet<string> visited,
-        HashSet<string> inProgress,
-        List<string> path)
-    {
-        if (inProgress.Contains(id))
-        {
-            path.Add(id);
-            return true;
-        }
-
-        if (!visited.Add(id))
-        {
-            return false;
-        }
-
-        inProgress.Add(id);
-        path.Add(id);
-
-        if (treeIndex.Leaves.TryGetValue(id, out var task) && task.Limit is not null)
-        {
-            foreach (var predecessorId in task.Limit.PredecessorIds)
-            {
-                if (!treeIndex.Contains(predecessorId))
-                {
-                    continue; // об этом уже сообщено отдельной ошибкой
-                }
-
-                foreach (var leafId in treeIndex.ExpandToLeafIds([predecessorId]))
-                {
-                    if (HasCycle(leafId, treeIndex, visited, inProgress, path))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        inProgress.Remove(id);
-        path.RemoveAt(path.Count - 1);
-
-        return false;
     }
 }
