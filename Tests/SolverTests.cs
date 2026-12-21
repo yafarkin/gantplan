@@ -15,9 +15,16 @@ public sealed class SolverTests
         _solver = new Solver();
     }
 
-    [Test]
-    public void SimpleOnTaskAndAssigneeTest()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void SimpleOnTaskAndAssigneeTest(bool showProgress)
     {
+        using var output = new StringWriter();
+        if (showProgress)
+        {
+            _solver = new Solver { ProgressOutput = output, StopAfterNoProgress = TimeSpan.FromMinutes(1) };
+        }
+
         _project = new ProjectDto
         {
             ProjectStart = new DateOnly(2026, 1, 1),
@@ -54,6 +61,14 @@ public sealed class SolverTests
         Assert.That(expectedResource, Is.EqualTo(plan.ResourceName));
         Assert.That(expectedStart, Is.EqualTo(plan.PlannedStart));
         Assert.That(expectedFinish, Is.EqualTo(plan.PlannedFinish));
+        if (showProgress)
+        {
+            var progress = output.ToString();
+            Assert.That(progress, Does.Contain("Подготовка модели планирования")
+                .And.Contain("Поиск лучшего плана").And.Contain("Выбор между равноценными планами")
+                .And.Contain("Решение #1").And.Contain("нижняя граница").And.Contain("разрыв"));
+            Assert.That(_solver.StoppedForStagnation, Is.False);
+        }
     }
 
     [Test]

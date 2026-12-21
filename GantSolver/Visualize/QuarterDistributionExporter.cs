@@ -1,118 +1,107 @@
+using System.Globalization;
 using System.Text;
 using GantPlan.Dtos;
 using GantPlan.Dtos.Enums;
+using GantPlan.Logic;
 
 namespace GantPlan.Visualize;
 
-// Статистика распределения рабочего времени по кварталу с учётом виртуальной
-// квоты «влёт» (внеплановая работа, по умолчанию 20% от доступных рабочих
-// дней). Квота вычитается из ёмкости: проценты бизнес/не-бизнес считаются от
-// оставшихся 80%, а перегруз виден, когда план заполняет больше ёмкости.
 public static class QuarterDistributionExporter
 {
-    public static string Build(
-        ProjectDto project,
-        DateOnly quarterStart,
-        DateOnly quarterEnd,
-        double unplannedWorkReserveShare = 0.20,
-        IReadOnlyCollection<string>? roles = null)
+    private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
+
+    public static string Build(ProjectDto project, DateOnly quarterStart, DateOnly quarterEnd,
+        IReadOnlyCollection<string>? roles = null, bool boldTotal = false, bool showEmpty = false)
     {
-        QuarterCapacity.ValidateReserveShare(unplannedWorkReserveShare);
+        if (quarterEnd < quarterStart)
+        {
+            throw new ArgumentOutOfRangeException(nameof(quarterEnd));
+        }
 
-        var leaves = new List<TaskDto>();
-        CollectLeaves(project.RootTask, leaves);
+        var endExclusive = quarterEnd.AddDays(1);
+        var report = PlannedQuarterCalendars.Calculate(project, quarterStart, endExclusive, roles);
+        if (report is null)
+        {
+            throw new InvalidDataException("Нет рассчитанного плана для отчёта по загрузке.");
+        }
 
-        var tasksByResource = leaves
-            .Where(t => t.Plan?.PlannedStart is not null
-                        && t.Plan.PlannedFinish is not null
-                        && !string.IsNullOrWhiteSpace(t.Plan.ResourceName))
-            .GroupBy(t => t.Plan!.ResourceName!)
-            .ToDictionary(g => g.Key, g => g.ToList());
-
-        var globalNonWorking = WorkingDayCalculator.ExpandPeriods(project.GlobalCalendar?.NonWorkingDays);
-        var globalWorking = WorkingDayCalculator.ExpandPeriods(project.GlobalCalendar?.WorkingDays);
-
-        var rows = project.Resources
-            .Where(r => roles is null || roles.Contains(r.Role))
-            .OrderBy(r => r.Name)
-            .Select(r =>
-            {
-                var (avail, biz, nonBiz) = Count(r, quarterStart, quarterEnd,
-                    tasksByResource.GetValueOrDefault(r.Name) ?? [], globalNonWorking, globalWorking);
-                return new CapacityRow(r.Name, CapacityReport.NormalizeRole(r.Role), avail, biz, nonBiz,
-                    QuarterCapacity.Calculate(avail, biz, nonBiz, unplannedWorkReserveShare));
-            })
-            .ToList();
-
+        var periodDays = endExclusive.DayNumber - quarterStart.DayNumber;
+        var globalCalendar = new CalendarLogic(periodDays, quarterStart, project.GlobalCalendar, null);
         var sb = new StringBuilder();
-        sb.AppendLine($"===== Распределение за период {FormatDate(quarterStart)} – {FormatDate(quarterEnd)} =====");
-        sb.AppendLine(roles is null ? "Роли: все" : $"Роли: {string.Join(", ", roles)}");
-        sb.Append(CapacityReport.Render(rows, unplannedWorkReserveShare));
+        sb.AppendLine($"Период {quarterStart:dd.MM.yyyy} – {quarterEnd:dd.MM.yyyy} включительно.");
+        sb.AppendLine($"Рабочих дней по глобальному календарю — {periodDays - globalCalendar.NonWorkingDays.Count}.");
+        if (roles is not null) sb.AppendLine($"Роли в выборке — {string.Join(", ", roles)}.");
+        sb.AppendLine("Распределение рабочего времени (чел.-дн.)");
+        AppendTable(sb, report, boldTotal, showEmpty);
 
         return sb.ToString();
     }
 
-    private static (int avail, int biz, int nonBiz) Count(
-        ResourceDto resource,
-        DateOnly quarterStart, DateOnly quarterEnd,
-        ICollection<TaskDto> tasks,
-        DateOnly[] globalNonWorking, DateOnly[] globalWorking)
+    private static void AppendTable(StringBuilder sb, QuarterDistribution report, bool boldTotal, bool showEmpty)
     {
-        var resourceNonWorking = WorkingDayCalculator.ExpandPeriods(resource.Calendar?.NonWorkingDays);
-        var resourceWorking = WorkingDayCalculator.ExpandPeriods(resource.Calendar?.WorkingDays);
+        var totals = report.Total.Days;
+        var tagColumns = totals.TagKeys.Order(StringComparer.Ordinal)
+            .SelectMany(key => totals.TagValues(key).Order(StringComparer.Ordinal)
+                .Select(value => new TagColumn(key, value)).Append(new TagColumn(key, null)));
+        DistributionColumn[] columns =
+        [
+            .. Enum.GetValues<WorkType>().Select(type => new DistributionColumn(
+                $"{type}, дни (%)", days => days.Count(type))),
+            new("Не загружено, дни (%)", days => days.Free),
+            .. tagColumns.Select(column => new DistributionColumn(
+                column.Label, days => days.TagCount(column.Key, column.Value)))
+        ];
 
-        var avail = 0;
-        var biz = 0;
-        var nonBiz = 0;
-        for (var day = quarterStart; day <= quarterEnd; day = day.AddDays(1))
+        var roles = report.Roles;
+        var employees = report.Employees;
+        if (!showEmpty)
         {
-            if ((resource.AvailFrom is { } from && day < from)
-                || (resource.AvailTo is { } to && day > to)
-                || !WorkingDayCalculator.IsWorkingDay(day, globalNonWorking, globalWorking, resourceNonWorking, resourceWorking))
-            {
-                continue;
-            }
-
-            avail++;
-            var task = tasks.FirstOrDefault(t => day >= t.Plan!.PlannedStart && day <= t.Plan!.PlannedFinish);
-            if (task is null)
-            {
-                continue;
-            }
-
-            if (IsBusiness(task))
-            {
-                biz++;
-            }
-            else
-            {
-                nonBiz++;
-            }
+            columns = columns.Where(column => column.Count(totals) > 0).ToArray();
+            roles = roles.Where(row => row.Days.Capacity > 0).ToArray();
+            employees = employees.Where(row => row.Days.Capacity > 0).ToArray();
         }
 
-        return (avail, biz, nonBiz);
-    }
+        string[] header = ["Команда / роль / сотрудник", "Всего дней", .. columns.Select(column => column.Label)];
+        var rows = new[] { report.Total }.Concat(roles).Concat(employees)
+            .Select(row => RowCells(row, columns)).Prepend(header).ToArray();
+        var widths = header.Select((_, col) => rows.Max(row => row[col].Length)).ToArray();
+        var separator = string.Join("─┼─", widths.Select(width => new string('─', width)));
 
-    private static bool IsBusiness(TaskDto task)
-    {
-        var workTypeStr = task.Tags?.GetValueOrDefault(TaskTagKeys.WorkType);
-        return Enum.TryParse<WorkType>(workTypeStr, out var workType) && workType == WorkType.Business;
-    }
-
-    private static void CollectLeaves(TaskDto task, List<TaskDto> leaves)
-    {
-        if (task.HasChild)
+        for (var index = 0; index < rows.Length; index++)
         {
-            foreach (var child in task.Children)
+            if (index == 1 || index == 2 || index == 2 + roles.Count)
             {
-                CollectLeaves(child, leaves);
+                sb.AppendLine(separator);
             }
-        }
-        else
-        {
-            leaves.Add(task);
+
+            var line = string.Join(" │ ", rows[index].Select((cell, col) =>
+                col == 0 ? cell.PadRight(widths[col]) : cell.PadLeft(widths[col])));
+            sb.AppendLine(index == 1 && boldTotal ? $"\u001b[1m{line}\u001b[0m" : line);
         }
     }
 
-    private static string FormatDate(DateOnly day) => $"{day:dd.MM.yyyy}";
+    private static string[] RowCells(DistributionRow row, IEnumerable<DistributionColumn> columns)
+    {
+        var days = row.Days;
+        return [row.Label, days.Capacity.ToString(Russian),
+            .. columns.Select(column => FormatCell(column.Count(days), days.Capacity))];
+    }
+
+    private sealed record DistributionColumn(string Label, Func<DistributionDays, long> Count);
+
+    private sealed record TagColumn(string Key, string? Value)
+    {
+        public string Label => Value is null
+            ? $"{ConsoleText(Key)} не указан, дни (%)"
+            : $"{ConsoleText(Key)}={ConsoleText(Value)}, дни (%)";
+
+        private static string ConsoleText(string text) =>
+            new(text.Select(c => char.IsControl(c) || c == '│' ? ' ' : c).ToArray());
+    }
+
+    private static string FormatCell(long count, long capacity)
+    {
+        var percent = capacity == 0 ? "—" : (100m * count / capacity).ToString("F2", Russian) + "%";
+        return $"{count} ({percent})";
+    }
 }

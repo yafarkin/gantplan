@@ -12,6 +12,15 @@ using Planner.SourcePlans;
 //   • Add a review step – assign the task to a different reviewer,
 //     not the same person who performed the dev step.
 
+const string showEmptyFlag = "--show-empty";
+var showEmpty = args.Contains(showEmptyFlag);
+var arguments = args.Where(arg => arg != showEmptyFlag).ToArray();
+
+if (arguments.FirstOrDefault() == "--report")
+{
+    return ShowSavedReport(arguments, showEmpty);
+}
+
 ProjectDto project;
 
 if (File.Exists("project.json"))
@@ -27,10 +36,15 @@ else
     project = DemoProject.Build();
 }
 
-var s = new Solver();
+var s = new Solver
+{
+    ProgressOutput = Console.Out,
+    // Установите null, чтобы оставить только общий лимит времени.
+    StopAfterNoProgress = TimeSpan.FromMinutes(1)
+};
 // Лимит времени солвера в секундах - первым аргументом командной строки
 // (dotnet run -- 120), по умолчанию 30.
-var maxSeconds = args.Length > 0 && int.TryParse(args[0], out var seconds) && seconds > 0 ? seconds : 30;
+var maxSeconds = arguments.Length > 0 && int.TryParse(arguments[0], out var seconds) && seconds > 0 ? seconds : 30;
 var solved = s.Solve(project, maxSeconds);
 
 Console.WriteLine(solved
@@ -42,7 +56,7 @@ if (s.TieBreakStatus is { } tieBreak and not CpSolverStatus.Optimal)
     Console.WriteLine($"  Выбор между равноценными планами не завершён ({tieBreak}) - порядок равноценных задач может меняться.");
 }
 
-if (s.Status == CpSolverStatus.Feasible)
+if (s.Status == CpSolverStatus.Feasible && !s.StoppedForStagnation)
 {
     Console.WriteLine($"  Оптимальность не доказана за {maxSeconds} с - план может отличаться от прогона к прогону; " +
                       "больший лимит - первым аргументом: dotnet run -- 120");
@@ -50,10 +64,14 @@ if (s.Status == CpSolverStatus.Feasible)
 
 if (!solved)
 {
-    Console.WriteLine(s.Status == CpSolverStatus.Infeasible
-        ? "  Ограничения противоречат друг другу: проверьте DueDate/StartAfter, AvailFrom/AvailTo, " +
-          "зависимости и уже начатые задачи (их старт и исполнитель зафиксированы)."
-        : "  За лимит времени не найдено ни одного плана - увеличьте лимит или упростите модель.");
+    if (!s.StoppedForStagnation)
+    {
+        Console.WriteLine(s.Status == CpSolverStatus.Infeasible
+            ? "  Ограничения противоречат друг другу: проверьте DueDate/StartAfter, AvailFrom/AvailTo, " +
+              "зависимости и уже начатые задачи (их старт и исполнитель зафиксированы)."
+            : "  За лимит времени не найдено ни одного плана - увеличьте лимит или упростите модель.");
+    }
+
     // Останавливаемся здесь, а не проваливаемся дальше: project - тот же
     // (непроверенный/неполный) объект, каким был до Solve, перезаписывать
     // им уже существующий валидный project.json нечем, а генерировать
@@ -85,8 +103,7 @@ if (s.AwaitingClosure.Count > 0)
 // Берём календарный квартал, в который попадает начало плана.
 var (qs, qe) = CalendarQuarter.Containing(project.ProjectStart);
 
-var quarterReport = QuarterDistributionExporter.Build(project, qs, qe);
-Console.WriteLine(quarterReport);
+PrintDistribution(project, qs, qe, showEmpty);
 
 var dailyPlan = DailyPlanExporter.Build(project, qs, qe);
 await File.WriteAllTextAsync("daily_plan.txt", dailyPlan);
@@ -105,6 +122,55 @@ TaskTreeDataPreparer.GenerateHtml("Templates/task_tree_template.html", "timeline
 RevealFile("timeline.html");
 
 return 0;
+
+static int ShowSavedReport(string[] arguments, bool showEmpty)
+{
+    DateOnly start = default;
+    DateOnly end = default;
+    if (arguments.Length is not (1 or 2 or 4)
+        || (arguments.Length == 4 && (!TryReadDate(arguments[2], out start)
+                                      || !TryReadDate(arguments[3], out end)
+                                      || end < start || end == DateOnly.MaxValue)))
+    {
+        Console.Error.WriteLine("Использование: dotnet run -- --report [project.json [ГГГГ-ММ-ДД ГГГГ-ММ-ДД]] [--show-empty]");
+        return 1;
+    }
+
+    try
+    {
+        var path = arguments.Length >= 2 ? arguments[1] : "project.json";
+        var saved = JsonConvert.DeserializeObject<ProjectDto>(File.ReadAllText(path))
+            ?? throw new InvalidDataException("Файл плана пуст.");
+        if (arguments.Length < 4) (start, end) = CalendarQuarter.Containing(saved.ProjectStart);
+        return PrintDistribution(saved, start, end, showEmpty) ? 0 : 1;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                                       or JsonException or InvalidDataException)
+    {
+        Console.Error.WriteLine(exception.Message);
+        return 1;
+    }
+}
+
+static bool TryReadDate(string text, out DateOnly date) =>
+    DateOnly.TryParseExact(text, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+        System.Globalization.DateTimeStyles.None, out date);
+
+static bool PrintDistribution(ProjectDto project, DateOnly start, DateOnly end, bool showEmpty)
+{
+    try
+    {
+        Console.WriteLine(QuarterDistributionExporter.Build(project, start, end,
+            boldTotal: !Console.IsOutputRedirected && Environment.GetEnvironmentVariable("TERM") != "dumb",
+            showEmpty: showEmpty));
+        return true;
+    }
+    catch (InvalidDataException exception)
+    {
+        Console.Error.WriteLine($"Таблица загрузки недоступна. {exception.Message}");
+        return false;
+    }
+}
 
 static void RevealFile(string fullPath)
 {

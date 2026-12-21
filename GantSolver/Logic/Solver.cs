@@ -86,13 +86,35 @@ public sealed class Solver
     // не подтверждено (см. TaskPlanDto.AwaitingClosure).
     public IReadOnlyList<TaskDto> AwaitingClosure => _awaitingClosure;
 
+    public TextWriter? ProgressOutput { get; init; }
+
+    public TimeSpan? StopAfterNoProgress { get; init; }
+
+    // Доля улучшения цели или её нижней границы, достаточная для сброса таймера.
+    public double RelativeImprovementThreshold { get; init; } = 0.001;
+
+    public bool StoppedForStagnation { get; private set; }
+
     public bool Solve(ProjectDto project, int? maxSeconds = null)
     {
+        if (StopAfterNoProgress is { } timeout
+            && (timeout.TotalMilliseconds < 1 || timeout.TotalMilliseconds > uint.MaxValue - 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(StopAfterNoProgress));
+        }
+
+        if (!double.IsFinite(RelativeImprovementThreshold) || RelativeImprovementThreshold < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(RelativeImprovementThreshold));
+        }
+
         TieBreakStatus = null;
+        StoppedForStagnation = false;
         _warnings.Clear();
         _dueDateWarnings.Clear();
         _awaitingClosure.Clear();
 
+        ProgressOutput?.WriteLine("Подготовка модели планирования…");
         FactProgress.RemoveAutoFacts(project.RootTask);
 
         // Разворачивает дерево задач проекта в плоский список задач,
@@ -141,7 +163,7 @@ public sealed class Solver
 
         var solver = CreateCpSolver(maxSeconds);
 
-        Status = solver.Solve(_model);
+        Status = SolveStage(solver, "Поиск лучшего плана");
         WallTimeSeconds = solver.WallTime();
 
         var solved = Status is CpSolverStatus.Optimal or CpSolverStatus.Feasible;
@@ -159,6 +181,28 @@ public sealed class Solver
         }
 
         return solved;
+    }
+
+    private CpSolverStatus SolveStage(CpSolver solver, string stage)
+    {
+        if (ProgressOutput is null && StopAfterNoProgress is null)
+        {
+            return solver.Solve(_model);
+        }
+
+        ProgressOutput?.WriteLine($"{stage}…");
+        using var progress = new SolveProgress(solver, ProgressOutput, StopAfterNoProgress, RelativeImprovementThreshold);
+        var status = progress.Run(_model);
+        if (progress.StopRequested && status is CpSolverStatus.Feasible or CpSolverStatus.Unknown)
+        {
+            StoppedForStagnation = true;
+            var result = status == CpSolverStatus.Feasible
+                ? "Используется лучшее найденное решение."
+                : "На этом этапе допустимое решение не найдено.";
+            ProgressOutput?.WriteLine($"  Поиск остановлен после {StopAfterNoProgress!.Value.TotalSeconds:G} с без значимого прогресса. {result}");
+        }
+
+        return status;
     }
 
     // Облегчённый presolve: таблицы AddElement CP-SAT раскладывает в десятки
@@ -237,7 +281,7 @@ public sealed class Solver
 
         var remaining = maxSeconds is null ? (double?)null : Math.Max(1, maxSeconds.Value - WallTimeSeconds);
         var solver = CreateCpSolver(remaining);
-        var status = solver.Solve(_model);
+        var status = SolveStage(solver, "Выбор между равноценными планами");
         WallTimeSeconds += solver.WallTime();
         TieBreakStatus = status;
 

@@ -15,8 +15,7 @@ internal sealed record CapacityRow(
     public int CoveredReserve => Allocation.Quota - Allocation.Overload;
 }
 
-// Общий для консоли и daily_plan.txt вывод: таблица по людям, разбор тех, у
-// кого план съел резерв, и одна итоговая сводка.
+// Сводка для daily_plan.txt с персональными резервами и итогом по команде.
 internal static class CapacityReport
 {
     private const string TotalName = "ВСЕГО";
