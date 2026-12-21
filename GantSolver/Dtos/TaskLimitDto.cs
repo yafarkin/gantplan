@@ -64,6 +64,13 @@ public sealed record TaskLimitDto
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
     public ICollection<TaskLinkDto> Links { get; set; } = [];
 
+    /// <summary>
+    /// Для каждой роли во всех вложенных задачах группы сохранять одного исполнителя.
+    /// Порядок выполнения задач задаётся отдельно через <see cref="Links"/>.
+    /// </summary>
+    [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public bool KeepAssigneePerRole { get; init; }
+
     internal IEnumerable<TaskLinkDto> AllLinks =>
         _predecessorIds.Select(id => new TaskLinkDto(id, LinkType.FinishToStart)).Concat(Links);
 

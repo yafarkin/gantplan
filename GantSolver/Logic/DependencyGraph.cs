@@ -7,6 +7,7 @@ internal sealed class DependencyGraph
 {
     private readonly Dictionary<string, HashSet<TaskLinkDto>> _links = new();
     private readonly Dictionary<string, DateOnly> _startAfter = new();
+    public AssigneeConstraints Assignees { get; } = new();
     public Dictionary<string, DateOnly> EarliestFinish { get; } = new();
     public HashSet<(string Task, string Closed, DateOnly Date)> ClosedTogether { get; } = [];
     public List<string[]> Groups { get; private set; } = [];
@@ -14,11 +15,12 @@ internal sealed class DependencyGraph
 
     public IEnumerable<string> StartPredecessors(string id) =>
         _links.TryGetValue(id, out var links)
-            ? links.Where(link => link.Type == LinkType.FinishToStart).Select(link => link.Id)
+            ? links.Where(link => link.Type == LinkType.FinishToStart).Select(link => link.Id).Distinct()
             : [];
 
-    public void Add(TaskDto task, TaskDto reference, LinkType type)
+    public void Add(TaskDto task, TaskDto reference, TaskLinkDto link)
     {
+        var type = link.Type;
         // Начало уже зафиксировано фактом. Условия на окончание всё ещё действуют.
         if (type == LinkType.FinishToStart && task.Fact?.IsProgress == true) return;
 
@@ -38,7 +40,7 @@ internal sealed class DependencyGraph
         }
 
         if (!_links.TryGetValue(task.Id, out var links)) _links[task.Id] = links = [];
-        links.Add(new TaskLinkDto(reference.Id, type));
+        links.Add(link);
     }
 
     private void ApplyClosure(TaskDto task, TaskDto reference, LinkType type)
@@ -80,7 +82,7 @@ internal sealed class DependencyGraph
         var edges = leaves.Where(t => !t.CanSkipTask).ToDictionary(t => t.Id, _ => new List<string>());
         foreach (var (id, links) in _links)
         {
-            foreach (var link in links)
+            foreach (var link in links.DistinctBy(l => (l.Id, l.Type)))
             {
                 edges[id].Add(link.Id);
                 if (link.Type == LinkType.FinishTogether) edges[link.Id].Add(id);
@@ -93,7 +95,7 @@ internal sealed class DependencyGraph
         var reported = new HashSet<string>();
         foreach (var (id, links) in _links)
         {
-            foreach (var link in links)
+            foreach (var link in links.DistinctBy(l => (l.Id, l.Type)))
             {
                 if (component[id] == component[link.Id])
                 {

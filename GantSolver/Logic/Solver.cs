@@ -199,6 +199,18 @@ public sealed class Solver
             {
                 _warnings.Add($"Проверьте FinishAfter. Задача {task} должна закончиться не раньше {reference}.");
             }
+
+            var assignments = alignment.Dependencies.Assignees;
+            foreach (var group in assignments.Groups.Where(g => g.Members.Count > 1))
+            {
+                _warnings.Add($"Проверьте Same. Для задач {string.Join(", ", group.Members)} нужен один исполнитель.");
+            }
+
+            foreach (var (first, second) in assignments.DifferentPairs)
+            {
+                _warnings.Add($"Проверьте Different. Для задач {string.Join(", ", first.Members)} и " +
+                              $"{string.Join(", ", second.Members)} нужны разные исполнители.");
+            }
         }
 
         return solved;
@@ -556,14 +568,52 @@ public sealed class Solver
     // Порядок построения модели важен: сначала создаются переменные start/end
     // и целевые слагаемые по приоритетам (на них ссылаются все остальные
     // ограничения), затем зависимости между задачами и рамки по датам, затем
-    // недоступность ресурсов, и в конце - интервалы задач с учётом выбора
-    // ресурса и его нерабочих дней.
+    // недоступность ресурсов и интервалы задач. Правила назначения
+    // используют переменные выбора исполнителя, созданные вместе с интервалами.
     private void PrepareSolverConstraints()
     {
         CreateStartEndVarsAndPriorityObjectives();
         CreateDependencyBetweenTasks();
         CreateResourceRestrictions();
         CreateTasksIntervals();
+        CreateAssigneeConstraints();
+    }
+
+    private void CreateAssigneeConstraints()
+    {
+        var rules = _context.Alignment.Dependencies.Assignees;
+        if (rules.Groups.Count == 0) return;
+
+        // AddExactlyOne выбирает один ресурс. Сумма признаков выбора с весами
+        // 1..N даёт его номер, одинаковый во всех задачах. Новые переменные
+        // и дополнительные подсказки для CP-SAT не нужны.
+        var index = _context.Project.Resources.Select((r, i) => (r.Name, Number: i + 1L))
+            .ToDictionary(r => r.Name, r => r.Number);
+        LinearExpr Assignee(string id, AssigneeGroup group) =>
+            LinearExpr.Sum(group.Candidates
+                .Where(name => _personUses.ContainsKey((id, name)))
+                .Select(name => _personUses[(id, name)] * index[name]));
+
+        // Единственный кандидат уже закреплён через FindResourcesForTask,
+        // в том числе у групп с фактическим исполнителем.
+        var choices = new Dictionary<AssigneeGroup, LinearExpr>();
+        foreach (var group in rules.Groups.Where(g => g.Candidates.Count > 1))
+        {
+            var choice = Assignee(group.Members[0], group);
+            choices.Add(group, choice);
+            foreach (var id in group.Members.Skip(1))
+            {
+                _model.Add(Assignee(id, group) == choice);
+            }
+        }
+
+        foreach (var (first, second) in rules.DifferentPairs)
+        {
+            if (choices.TryGetValue(first, out var a) && choices.TryGetValue(second, out var b))
+            {
+                _model.Add(a != b);
+            }
+        }
     }
 
     // Для каждой планируемой задачи перебирает всех кандидатов-ресурсов

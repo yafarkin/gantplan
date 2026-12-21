@@ -174,29 +174,20 @@ internal sealed class PlanningContext
         return task.Limit!.ResourceName;
     }
 
-    public List<ResourceDto> FindResourcesForTask(TaskDto task)
+    public static IEnumerable<ResourceDto> Candidates(TaskDto task, IEnumerable<ResourceDto> resources)
     {
-        List<ResourceDto> resources;
-        var resourceName = AssignedResourceName(task);
-        if (!string.IsNullOrWhiteSpace(resourceName))
-        {
-            var resource = Project.Resources.SingleOrDefault(r => r.Name == resourceName);
-            if (resource is null)
-            {
-                throw new Exception($"Can't find resource {resourceName} for task {task.Id}");
-            }
+        var name = AssignedResourceName(task);
+        return string.IsNullOrWhiteSpace(name)
+            ? resources.Where(r => r.Role == task.Limit!.ResourceRole)
+            : resources.Where(r => r.Name == name);
+    }
 
-            resources = [resource];
-        }
-        else
-        {
-            // all resources for this role
-            resources = Project.Resources
-                .Where(r => r.Role == task.Limit!.ResourceRole)
-                .ToList();
-        }
-
-        return resources;
+    public IEnumerable<ResourceDto> FindResourcesForTask(TaskDto task)
+    {
+        var candidates = Candidates(task, Project.Resources);
+        return Alignment.Dependencies.Assignees.ByTask.TryGetValue(task.Id, out var group)
+            ? candidates.Where(r => group.Candidates.Contains(r.Name))
+            : candidates;
     }
 }
 

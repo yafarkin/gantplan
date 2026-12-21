@@ -13,6 +13,7 @@ internal sealed class GreedyPlanner
     private readonly Dictionary<string, Slot> _plan = new();
     private readonly Dictionary<string, List<(int Start, int End)>> _busy = new();
     private readonly ILookup<string, string> _after;
+    private readonly Dictionary<AssigneeGroup, string> _owners = new();
 
     private GreedyPlanner(PlanningContext context, int horizon)
     {
@@ -65,6 +66,15 @@ internal sealed class GreedyPlanner
     {
         _plan.Add(id, slot);
         _busy[slot.Resource].Add((slot.Start, slot.End));
+        if (_context.Alignment.Dependencies.Assignees.ByTask.TryGetValue(id, out var group))
+            _owners[group] = slot.Resource;
+    }
+
+    private bool CanAssign(string id, string name)
+    {
+        if (!_context.Alignment.Dependencies.Assignees.ByTask.TryGetValue(id, out var group)) return true;
+        if (_owners.TryGetValue(group, out var owner)) return owner == name;
+        return !group.Different.Any(other => _owners.GetValueOrDefault(other) == name);
     }
 
     private bool Schedule(string[] group)
@@ -104,6 +114,7 @@ internal sealed class GreedyPlanner
             var byEnd = choices[id] = new();
             foreach (var resource in _context.FindResourcesForTask(task))
             {
+                if (!CanAssign(id, resource.Name)) continue;
                 foreach (var slot in FreeSlots(task, resource, earliest, minEnd, maxEnd))
                 {
                     if (!byEnd.TryGetValue(slot.End, out var slots)) byEnd[slot.End] = slots = [];

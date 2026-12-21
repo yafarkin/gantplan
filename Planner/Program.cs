@@ -10,8 +10,6 @@ using Planner.SourcePlans;
 
 // TODO:
 //   • Add a production model.
-//   • Add a review step – assign the task to a different reviewer,
-//     not the same person who performed the dev step.
 
 return await PlannerCli.Create(RunSolver, ShowSavedReport).Parse(args).InvokeAsync();
 

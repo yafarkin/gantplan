@@ -435,7 +435,8 @@ public static class DemoProject
                                 }
                             }
                         ]
-                    }
+                    },
+                    ReviewExample()
                 ]
             },
             GlobalCalendar = new CalendarDto
@@ -488,9 +489,59 @@ public static class DemoProject
                     Name = "qa 1",
                     Role = "qa"
                 },
+                new()
+                {
+                    Name = "qa 2",
+                    Role = "qa",
+                    AvailFrom = new DateOnly(2026, 1, 19)
+                }
             }
         };
 
         return project;
+    }
+
+    // Участников выбирает солвер. На двух итерациях разработки и проверки
+    // сохраняем пару DEV/QA. Ревью выполняет другой разработчик вне этой группы.
+    private static TaskDto ReviewExample()
+    {
+        static TaskDto Step(int number, string name, string role, int days, params TaskLinkDto[] links) => new()
+        {
+            Id = $"1.5.{number}", JiraKey = $"DEMO-50{number}", Name = name,
+            Limit = new TaskLimitDto { ResourceRole = role, Duration = days, Links = links }
+        };
+
+        return new TaskDto
+        {
+            Id = "1.5", JiraKey = "DEMO-500", Name = "Order export",
+            Tags = new() { [TaskTagKeys.WorkType] = WorkType.Business.ToString() },
+            Children = [
+                new TaskDto
+                {
+                    Id = "1.5.build", Name = "Implementation and acceptance testing",
+                    Limit = new TaskLimitDto { KeepAssigneePerRole = true },
+                    Children = [
+                        Step(1, "Implement export", "dev-be", 3),
+                        Step(2, "Test exported files", "qa", 2,
+                            new TaskLinkDto("1.5.1", LinkType.FinishAfter)),
+                        Step(3, "Fix export defects", "dev-be", 2,
+                            new TaskLinkDto("1.5.2", LinkType.FinishToStart)),
+                        Step(4, "Retest exported files", "qa", 1,
+                            new TaskLinkDto("1.5.3", LinkType.FinishToStart))
+                    ]
+                },
+                Step(5, "Code review", "dev-be", 1,
+                    new TaskLinkDto("1.5.build", LinkType.FinishToStart, AssigneeRule.Different)),
+                Step(6, "Address review comments", "dev-be", 1,
+                    new TaskLinkDto("1.5.5", LinkType.FinishToStart),
+                    new TaskLinkDto("1.5.build", LinkType.FinishToStart, AssigneeRule.Same)),
+                Step(7, "Review changes", "dev-be", 1,
+                    new TaskLinkDto("1.5.6", LinkType.FinishToStart),
+                    new TaskLinkDto("1.5.5", LinkType.FinishToStart, AssigneeRule.Same)),
+                Step(8, "Verify release", "qa", 1,
+                    new TaskLinkDto("1.5.7", LinkType.FinishToStart),
+                    new TaskLinkDto("1.5.build", LinkType.FinishToStart, AssigneeRule.Same))
+            ]
+        };
     }
 }

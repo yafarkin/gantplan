@@ -54,7 +54,7 @@ internal sealed class FactProgress(PlanningContext context)
                 continue;
             }
 
-            if (FindCompletedBy(task) is not { } resource)
+            if (FindCompletedBy(task, context.Project.Resources) is not { } resource)
             {
                 warnings.Add($"Задача {task.Id} закрыта, но неизвестно, кем: граница истории исполнителя " +
                              $"не учтена - укажите ResourceName в записи {completed.Type}");
@@ -70,7 +70,7 @@ internal sealed class FactProgress(PlanningContext context)
     // записи с исполнителем, иначе из лимитов или заданного руками Plan.
     // Если имени нигде нет, но в лимитах роль, и человек этой роли в
     // проекте один - значит, он. null - определить нельзя.
-    private ResourceDto? FindCompletedBy(TaskDto task)
+    internal static ResourceDto? FindCompletedBy(TaskDto task, IEnumerable<ResourceDto> resources)
     {
         var name = task.Fact?.Closure?.ResourceName
                    ?? task.Fact?.Records.LastOrDefault(r => r.ResourceName is not null)?.ResourceName
@@ -79,10 +79,10 @@ internal sealed class FactProgress(PlanningContext context)
 
         if (name is not null)
         {
-            return context.Project.Resources.FirstOrDefault(r => r.Name == name);
+            return resources.FirstOrDefault(r => r.Name == name);
         }
 
-        var byRole = context.Project.Resources.Where(r => r.Role == task.Limit?.ResourceRole).ToList();
+        var byRole = resources.Where(r => r.Role == task.Limit?.ResourceRole).ToList();
         return byRole.Count == 1 ? byRole[0] : null;
     }
 
@@ -182,7 +182,7 @@ internal sealed class FactProgress(PlanningContext context)
                 continue;
             }
 
-            var resource = FindCompletedBy(task);
+            var resource = FindCompletedBy(task, context.Project.Resources);
             var finish = completed.RecordedAt;
             var start = task.Fact!.StartDate
                         ?? (resource is null || task.Limit is null or { Duration: null, TShirt: null }

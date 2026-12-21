@@ -42,7 +42,11 @@ public static class ProjectValidator
             errors.Add("No tasks found");
         }
 
-        dependencies = PredecessorResolver.Build(treeIndex, errors);
+        dependencies = PredecessorResolver.Build(treeIndex, errors, resourceList);
+        if (errors.Count == 0)
+        {
+            dependencies.Assignees.Build(treeIndex, resourceList, dependencies.Groups, errors);
+        }
         ValidateResourceCalendars(resourceList, errors);
 
         return errors;
@@ -116,6 +120,11 @@ public static class ProjectValidator
             return;
         }
 
+        if (task.Limit.KeepAssigneePerRole)
+        {
+            errors.Add($"KeepAssigneePerRole is only valid on groups, task {task.Id} is a leaf");
+        }
+
         if (task.Limit.Priority.HasValue && !weights.ContainsKey(task.Limit.Priority.Value))
         {
             errors.Add($"Priority {task.Limit.Priority.Value} for task {task.Id} is invalid");
@@ -136,10 +145,7 @@ public static class ProjectValidator
         // (см. Solver.CreateTasksIntervals), так что для них это не ошибка.
         if (!task.CanSkipTask)
         {
-            var name = PlanningContext.AssignedResourceName(task);
-            var count = string.IsNullOrWhiteSpace(name)
-                ? resources.Count(r => r.Role == task.Limit.ResourceRole)
-                : resources.Count(r => r.Name == name);
+            var count = PlanningContext.Candidates(task, resources).Count();
             if (count == 0)
             {
                 errors.Add($"Can't find resource for task {task.Id}");
